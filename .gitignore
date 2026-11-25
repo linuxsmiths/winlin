@@ -6,3 +6,5 @@
 !/certs/benchmark/server.pem
 !/certs/benchmark/server.key
 /tests/__pycache__/
+/scripts/benchmark/__pycache__/
+/tests/benchmark/__pycache__/

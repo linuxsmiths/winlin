@@ -130,6 +130,9 @@ if(BUILD_TESTING)
     target_link_libraries(winlin-test-faults PRIVATE ${CMAKE_DL_LIBS})
     add_test(NAME scripts COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/scripts.py")
+    add_test(NAME benchmark-tools COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/benchmark_suite.py")
+    set_tests_properties(benchmark-tools PROPERTIES TIMEOUT 90)
     if(TARGET winlin)
       set(client_test_server)
       if(TARGET winlin-server)

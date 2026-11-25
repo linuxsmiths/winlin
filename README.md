@@ -138,6 +138,19 @@ per repetition and three repetitions, plus each invocation's two-second warmup:
 80 invocations take roughly two hours before setup/drain overhead. Console
 results have labeled headers; failures stop the sweep. Use `--help` for options.
 
+For saved comparison suites with reproducible offline charts and validation, use
+the [benchmark automation guide](docs/benchmark-automation.md):
+
+```sh
+./scripts/bench.sh --help
+./scripts/bench.sh run --suite first-touch \
+  --linux-target linux.json --windows-target windows.json --output results/first-touch
+```
+
+This shell entry point covers network and six server-local suites. Collection
+prints exact plot/validate commands for the saved directory; plotting is optional
+and requires Matplotlib.
+
 The server also accepts `--state-dir PATH`. Put launcher options before native
 arguments, optionally separated by `--`. Use `--help` for launcher help or
 `-- --help` for native help. **Add server** discovers the endpoint and saves the
