@@ -119,7 +119,9 @@ if(BUILD_TESTING)
       target_link_libraries(winlin-ktls-tests PRIVATE winlin_linux)
       target_compile_definitions(winlin-ktls-tests PRIVATE
         WINLIN_TEST_CERT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/certs/benchmark")
-      add_test(NAME ktls-sendfile COMMAND winlin-ktls-tests)
+      find_program(WINLIN_BASH_EXECUTABLE bash REQUIRED)
+      add_test(NAME ktls-sendfile COMMAND "${WINLIN_BASH_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/ktls.sh" "$<TARGET_FILE:winlin-ktls-tests>")
       set_tests_properties(ktls-sendfile PROPERTIES TIMEOUT 25 SKIP_RETURN_CODE 77)
     endif()
     find_package(Python3 COMPONENTS Interpreter REQUIRED)

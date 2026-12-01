@@ -24,6 +24,12 @@ arguments = sys.argv[1:]
 with open(os.environ["WINLIN_TEST_LOG"], "a") as log:
     log.write(json.dumps([name, *arguments]) + "\n")
 if name == "sudo":
+    if arguments[:2] == ["-n", "--"]:
+        status = int(os.environ.get("WINLIN_TEST_SUDO_EXIT", "0"))
+        if status:
+            print("simulated sudo permission failure", file=sys.stderr)
+            sys.exit(status)
+        arguments = arguments[2:]
     os.execvp(arguments[0], arguments)
 if name == "cmake":
     if arguments == ["--version"]:
@@ -47,7 +53,15 @@ elif name == "apt-get":
         sys.exit(code)
     if arguments[0] == "install":
         Path(os.environ["WINLIN_TEST_INSTALLED"]).touch()
-elif name in ("winlin", "winlin-server"):
+elif name == "modprobe":
+    print("simulated module loader output")
+    status = int(os.environ.get("WINLIN_TEST_MODPROBE_EXIT", "0"))
+    if status:
+        print("simulated module load failure", file=sys.stderr)
+        sys.exit(status)
+    if not os.environ.get("WINLIN_TEST_TLS_UNAVAILABLE"):
+        Path(os.environ["WINLIN_TEST_TLS_READY"]).touch()
+elif name in ("winlin", "winlin-server", "winlin-ktls-tests"):
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     print(json.dumps({
         "arguments": arguments, "cwd": str(Path.cwd()), "pid": os.getpid(),
@@ -68,7 +82,7 @@ class Scripts(unittest.TestCase):
         self.bin = self.directory / "bin"
         self.bin.mkdir()
         self.log = self.directory / "calls.jsonl"
-        for name in ("cmake", "dpkg-query", "apt-get", "sudo"):
+        for name in ("cmake", "dpkg-query", "apt-get", "sudo", "modprobe"):
             path = self.bin / name
             path.write_text(f"#!{sys.executable}\n" + MOCK)
             path.chmod(0o755)
@@ -77,6 +91,7 @@ class Scripts(unittest.TestCase):
             PATH=f"{self.bin}:{os.environ['PATH']}",
             WINLIN_TEST_LOG=str(self.log),
             WINLIN_TEST_INSTALLED=str(self.directory / "installed"),
+            WINLIN_TEST_TLS_READY=str(self.directory / "tls-ready"),
             CMAKE_BUILD_PARALLEL_LEVEL="2",
         )
         # A separate checkout exercises repository-relative defaults without starting real binaries.
@@ -84,10 +99,15 @@ class Scripts(unittest.TestCase):
         (self.checkout / "scripts").mkdir(parents=True)
         (self.checkout / "build").mkdir()
         (self.checkout / ".winlin-local").mkdir()
-        for script in ("run-client.sh", "run-server.sh", "sweep-https.sh"):
+        for script in ("run-client.sh", "run-server.sh", "sweep-https.sh", "ktls-common.sh"):
             shutil.copy2(ROOT / "scripts" / script, self.checkout / "scripts" / script)
+        # Probe a fixture-owned marker instead of host kernel state, including on TLS-capable CI.
+        with (self.checkout / "scripts/ktls-common.sh").open("a") as helper:
+            helper.write('\nwinlin_ktls_available() { [[ -r "$WINLIN_TEST_TLS_READY" ]]; }\n')
+        (self.checkout / "tests").mkdir()
+        shutil.copy2(ROOT / "tests/ktls.sh", self.checkout / "tests/ktls.sh")
         shutil.copytree(ROOT / "certs", self.checkout / "certs")
-        for name in ("winlin", "winlin-server"):
+        for name in ("winlin", "winlin-server", "winlin-ktls-tests"):
             executable = self.checkout / "build" / name
             executable.write_text(f"#!{sys.executable}\n" + MOCK)
             executable.chmod(0o755)
@@ -97,8 +117,9 @@ class Scripts(unittest.TestCase):
     def run_script(self, script, *arguments, expected=0, fd_limits=None, **environment):
         """Run from outside the repository to catch accidental working-directory assumptions."""
         root = self.checkout if script in ("run-client.sh", "run-server.sh", "sweep-https.sh") else ROOT
+        path = self.checkout / "tests/ktls.sh" if script == "ktls.sh" else root / "scripts" / script
         result = subprocess.run(
-            ["bash", str(root / "scripts" / script), *arguments],
+            ["bash", str(path), *arguments],
             cwd=self.directory,
             env=dict(self.env, **environment),
             text=True,
@@ -265,6 +286,58 @@ class Scripts(unittest.TestCase):
         # Native help must not require certificate files.
         result = self.run_script("run-server.sh", "--state-dir", "missing state", "--", "--help")
         self.assertEqual(json.loads(result.stdout)["arguments"], ["--help"])
+        self.assertFalse(self.calls("modprobe"))
+
+    def test_server_prepares_kernel_tls_before_launch(self):
+        """Load the module once, keep diagnostics off JSON stdout, and avoid sudo prompts."""
+        result = self.run_script("run-server.sh")
+        self.assertEqual(self.calls("modprobe"), [["tls"]])
+        self.assertIn("simulated module loader output", result.stderr)
+        self.assertIn("arguments", json.loads(result.stdout))
+        if os.geteuid() != 0:
+            self.assertEqual(self.calls("sudo"), [["-n", "--", "modprobe", "tls"]])
+        programs = [json.loads(line)[0] for line in self.log.read_text().splitlines()]
+        self.assertLess(programs.index("modprobe"), programs.index("winlin-server"))
+        self.run_script("run-server.sh")
+        self.assertEqual(self.calls("modprobe"), [["tls"]])
+
+    def test_server_continues_with_warning_when_module_load_fails(self):
+        """Unavailable kTLS must not prevent starting the independent HTTP/OpenSSL controller."""
+        for environment, diagnostic in (
+            ({"WINLIN_TEST_MODPROBE_EXIT": "1"}, "simulated module load failure"),
+            ({"WINLIN_TEST_TLS_UNAVAILABLE": "1"}, "kernel TLS counters remain unavailable"),
+        ):
+            with self.subTest(environment=environment):
+                result = self.run_script("run-server.sh", **environment)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertIn("continuing with HTTP/ordinary HTTPS", result.stderr)
+                self.assertIn("arguments", json.loads(result.stdout))
+
+    @unittest.skipIf(os.geteuid() == 0, "root does not use sudo to load the module")
+    def test_module_preparation_does_not_prompt_for_sudo(self):
+        """A denied noninteractive elevation must warn rather than hang or hide the failure."""
+        result = self.run_script("run-server.sh", WINLIN_TEST_SUDO_EXIT="1")
+        self.assertIn("simulated sudo permission failure", result.stderr)
+        self.assertIn("run sudo modprobe tls", result.stderr)
+        self.assertIn("continuing with HTTP/ordinary HTTPS", result.stderr)
+        self.assertFalse(self.calls("modprobe"))
+        self.assertIn("arguments", json.loads(result.stdout))
+
+    def test_ktls_wrapper_prepares_module_and_preserves_native_status(self):
+        """Exercise the CTest entry point, including unavailable and genuine failure statuses."""
+        binary = self.checkout / "build/winlin-ktls-tests"
+        result = self.run_script("ktls.sh", str(binary))
+        self.assertEqual(self.calls("modprobe"), [["tls"]])
+        self.assertIn("arguments", json.loads(result.stdout))
+        Path(self.env["WINLIN_TEST_TLS_READY"]).unlink()
+        result = self.run_script(
+            "ktls.sh", str(binary), expected=77,
+            WINLIN_TEST_MODPROBE_EXIT="1", WINLIN_TEST_NATIVE_EXIT="77",
+        )
+        self.assertIn("module preparation failed", result.stderr)
+        self.assertIn("simulated module load failure", result.stderr)
+        self.run_script("ktls.sh", str(binary), expected=1, WINLIN_TEST_NATIVE_EXIT="1")
+        self.run_script("ktls.sh", expected=2)
 
     def test_launchers_replace_shell_process(self):
         """Keep the caller-visible PID so signals reach the real foreground application."""

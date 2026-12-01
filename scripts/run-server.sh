@@ -28,6 +28,9 @@ The bundled identity provides no trustworthy server authentication.
 This script never overwrites existing certificates/keys or builds.
 Runtime launches require a soft file-descriptor limit of at least 524288.
 The launcher raises only its own soft limit; the hard limit must allow this.
+Before launch, it checks kernel TLS support and tries modprobe tls (sudo -n if needed).
+No password prompts or persistent module configuration; failures warn and leave
+HTTP/ordinary HTTPS available. Requested kTLS still requires verified activation.
 EOF
 }
 
@@ -141,6 +144,13 @@ fi
 
 if [[ "$certificate" == "$repo_root/certs/benchmark/server.pem" ]]; then
     echo 'winlin server launcher: WARNING: using the PUBLIC benchmark certificate/key; no trustworthy server identity.' >&2
+fi
+
+# Prepare host support before any run; the client may select kTLS after server startup.
+# shellcheck source=scripts/ktls-common.sh
+source "$repo_root/scripts/ktls-common.sh"
+if ! winlin_prepare_ktls; then
+    echo 'winlin server launcher: WARNING: continuing with HTTP/ordinary HTTPS available; requested kTLS will fail unless TX kTLS activates.' >&2
 fi
 
 # Keep native stdout (including the readiness JSON), signals, and exit codes unchanged.

@@ -383,8 +383,17 @@ they are not completed-I/O or wire-byte measurements. These counters add atomic
 updates per sendfile attempt; no per-response copy-source cursor is used.
 
 Activation depends on the kernel, OpenSSL build, cipher, and TLS version.
-In particular, TX and RX support can differ. The application does not load kernel
-modules, tune the host, or configure NIC offload automatically. Socket kTLS
+In particular, TX and RX support can differ. Before starting, the Linux
+`scripts/run-server.sh` launcher and `ktls-sendfile` CTest wrapper check
+`/proc/net/tls_stat`. If unavailable, they try `modprobe tls` (via `sudo -n` for
+non-root users), keeping diagnostics on stderr and never prompting for a
+password. Module loading changes the host kernel; neither entry point unloads
+the module or adds persistent boot configuration. Failure warns with manual
+`sudo modprobe tls` instructions. The server still starts for HTTP/ordinary
+HTTPS; the native kTLS test still probes TX activation and skips if unavailable.
+Loading the module alone does not guarantee OpenSSL activation. Direct native
+binary launches do not load modules: run `sudo modprobe tls` first if needed.
+No entry point tunes the host or configures NIC offload automatically. Socket kTLS
 activation is **not** evidence of NIC cryptographic offload. Software kTLS still
 encrypts and may copy data; `SSL_sendfile()` is not a claim of end-to-end zero-copy.
 The benchmark does not enable `TLS_TX_ZEROCOPY_RO` or require hardware TLS offload.

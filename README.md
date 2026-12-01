@@ -59,8 +59,9 @@ also sets the default job count. Selecting a component reconfigures that build
 directory; use separate build directories to retain independent client/server
 configurations. HTTPS integration tests are included only when both are enabled.
 
-Prep installs compiler/build tools, gperftools development/runtime packages, OpenSSL,
-nlohmann/json, Python, and CA certificates. It does not configure TLS identities,
+Prep installs compiler/build tools, kernel-module utilities, gperftools
+development/runtime packages, OpenSSL, nlohmann/json, Python, and CA certificates.
+It does not configure TLS identities,
 firewalls, kernel modules, persistent file descriptor limits, or benchmark tuning;
 see the HTTPS guide for runtime setup. It adds no third-party package repositories.
 
@@ -167,6 +168,14 @@ Linux runtime launchers enforce the same minimum. Higher soft limits are preserv
 inherited hard limit is too low, startup fails with instructions to raise it for
 the login/service; help remains available. Only the launched process is
 affected; no system-wide settings or hard limits are changed.
+
+The Linux server launcher and `ktls-sendfile` CTest check kernel TLS support
+before starting. If needed, they try `modprobe tls`, using `sudo -n` for non-root
+users; no password prompt or persistent boot configuration is added. Failures
+warn with manual setup instructions: HTTP/ordinary HTTPS can still run, and the
+native kTLS test still probes activation before deciding whether to skip.
+Direct binary launches do not perform this preparation. Module loading requires
+host permission and affects the host kernel, not just Winlin.
 
 For a Linux server inside **WSL2's default NAT network**, start it with
 `./scripts/run-server.sh --bind 0.0.0.0`. In Administrator PowerShell on the Windows
