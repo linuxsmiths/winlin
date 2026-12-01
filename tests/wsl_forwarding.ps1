@@ -15,6 +15,8 @@ function Invoke-WslForwardingFixture {
         ListenerPort = 0
         FailWsl = $false
         FailPort = 0
+        LegacyJsonArray = $false
+        RouteJson = $null
         Calls = @()
         WslArguments = @()
         Firewall = $null
@@ -47,6 +49,17 @@ try {
 $script:statePath = Join-Path $PSScriptRoot 'state.json'
 $script:state = Get-Content -LiteralPath $script:statePath -Raw | ConvertFrom-Json
 
+# Windows PowerShell 5.1 emits a JSON array as one pipeline object, unlike PowerShell 7.
+if ($script:state.LegacyJsonArray) {
+    function ConvertFrom-Json {
+        param([Parameter(ValueFromPipeline)][string]$InputObject)
+        process {
+            $parsed = Microsoft.PowerShell.Utility\ConvertFrom-Json -InputObject $InputObject
+            return ,@($parsed)
+        }
+    }
+}
+
 # Persist calls even when the script fails partway through configuration.
 function Save-FixtureState {
     $script:state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:statePath
@@ -70,6 +83,7 @@ function Invoke-WinlinNative {
         $script:state.WslArguments = @($Arguments)
         Save-FixtureState
         if ($script:state.FailWsl) { throw 'wsl.exe failed with exit code 23.' }
+        if ($null -ne $script:state.RouteJson) { return $script:state.RouteJson }
         return (ConvertTo-Json -InputObject @(@{ prefsrc = $script:state.WslIP }) -Compress)
     }
     if ($File -ne 'netsh.exe') { throw "Unexpected native tool: $File" }
@@ -147,6 +161,12 @@ function Set-NetFirewallRule {
         }
     }
 
+    $result = Invoke-WslForwardingFixture -Overrides @{ LegacyJsonArray = $true }
+    if ($result.State.Firewall.LocalAddress -ne '172.16.0.4' -or
+        $result.State.Calls.Count -ne 3 -or $result.Output -notmatch 'WSL 172.30.98.229') {
+        throw "Windows PowerShell JSON-array discovery failed: $($result.Output)"
+    }
+
     $result = Invoke-WslForwardingFixture -Arguments @(
         '-ClientIP', '172.16.0.20', '-Distribution', 'Ubuntu-24.04'
     )
@@ -175,12 +195,17 @@ function Set-NetFirewallRule {
         @{ Proxies = @{ '0.0.0.0/38444' = '172.30.10.1/38444' } },
         @{ ListenerPort = 38444 },
         @{ FailWsl = $true },
+        @{ RouteJson = '[]' },
+        @{ RouteJson = '[{}]' },
+        @{ LegacyJsonArray = $true; RouteJson = '[{"prefsrc":"172.30.98.229"},{"prefsrc":"172.30.98.230"}]' },
         @{ WslIP = '172.16.0.4' },
         @{ WslIP = '' }
     )) {
         $result = Invoke-WslForwardingFixture -Overrides $overrides -ExpectedStatus 1
         if ($result.State.Calls.Count -ne 0 -or $null -ne $result.State.Firewall -or
-            $result.Output -notmatch 'FATAL:') {
+            $result.Output -notmatch 'FATAL:' -or
+            $result.Output -notmatch 'No forwarding or firewall changes were made' -or
+            $result.Output -match 'may be partial') {
             throw "Failed preflight modified resources: $($result.Output)"
         }
     }

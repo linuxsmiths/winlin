@@ -39,6 +39,7 @@ function ConvertTo-WinlinForwardingAddress {
     return $parsed.ToString()
 }
 
+$configurationStarted = $false
 try {
     . (Join-Path $PSScriptRoot 'windows-common.ps1')
     Assert-WinlinWindows
@@ -56,10 +57,13 @@ try {
     $wslArguments = @()
     if ($Distribution) { $wslArguments += @('--distribution', $Distribution) }
     $wslArguments += @('--exec', 'ip', '-j', '-4', 'route', 'get', $ClientIP)
-    $wslRoutes = @((Invoke-WinlinNative -File wsl.exe -Arguments $wslArguments) -join "`n" |
-        ConvertFrom-Json)
+    $wslOutput = (Invoke-WinlinNative -File wsl.exe -Arguments $wslArguments) -join "`n"
+    # Windows PowerShell 5.1 does not enumerate JSON arrays in the pipeline. Assign the
+    # decoded result first, then normalize it so both engines expose route objects here.
+    $wslRoutes = $wslOutput | ConvertFrom-Json
+    $wslRoutes = @($wslRoutes)
     if ($wslRoutes.Count -ne 1 -or -not $wslRoutes[0].PSObject.Properties['prefsrc']) {
-        throw 'Cannot detect a WSL IPv4 source address. Check the selected distribution and its network.'
+        throw "Cannot detect one WSL IPv4 source address. Check -Distribution and its network. WSL route JSON: $wslOutput"
     }
     $wslIP = ConvertTo-WinlinForwardingAddress -Address $wslRoutes[0].prefsrc -Description 'WSL IP'
     if ($windowsIP -eq $wslIP) {
@@ -107,6 +111,7 @@ try {
 
     # IP Helper runs the TCP proxy. Do not silently change a disabled service's startup policy.
     $service = Get-Service -Name iphlpsvc
+    $configurationStarted = $true
     if ($service.Status -ne 'Running') {
         Start-Service -Name iphlpsvc
         $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(10))
@@ -149,6 +154,11 @@ try {
 }
 catch {
     [Console]::Error.WriteLine("winlin WSL forwarding: FATAL: $($_.Exception.Message)")
-    [Console]::Error.WriteLine('Configuration may be partial. Resolve the error and rerun to refresh the managed rules.')
+    if ($configurationStarted) {
+        [Console]::Error.WriteLine('Configuration may be partial. Resolve the error and rerun to refresh the managed rules.')
+    }
+    else {
+        [Console]::Error.WriteLine('No forwarding or firewall changes were made.')
+    }
     exit 1
 }
