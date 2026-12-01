@@ -529,6 +529,7 @@ class RegistrationHandler(BaseHTTPRequestHandler):
             with self.server.connection_condition:
                 self.server.open_connections += 1
                 self.server.connections_created += 1
+                self.server.connection_started.append(time.monotonic())
                 self.server.connection_condition.notify_all()
 
     def finish(self):
@@ -668,6 +669,7 @@ class RegistrationHandler(BaseHTTPRequestHandler):
                     self.server.run_sequence += 1
                     run_id = f"{self.server.run_sequence:064x}"
                     self.server.active_run = run_id
+            self.server.requested_lease_seconds = settings["lease_seconds"]
             assert "max_connections" not in settings
             assert settings["get_response_data"] in ("shared", "copy", "file")
             self.server.current_get_response_data = settings["get_response_data"]
@@ -786,6 +788,7 @@ with tempfile.TemporaryDirectory(prefix="winlin-client-registration-") as tempor
         endpoint.connection_condition = threading.Condition()
         endpoint.open_connections = 0
         endpoint.connections_created = 0
+        endpoint.connection_started = []
         endpoint.warmup_requests = 0
         endpoint.warmup_response_delay = 0
         endpoint.first_warmup_request = None
@@ -1003,6 +1006,50 @@ with tempfile.TemporaryDirectory(prefix="winlin-client-registration-") as tempor
                 assert "cpu_core_equivalents" not in repetition[process]
             assert 0 < repetition["server_process"]["user_cpu_seconds"] < 0.001
             assert "server_before" in repetition and "server_after" in repetition
+
+        # Spacing is global, not per worker, and the same paced sockets survive every repetition.
+        # Total setup exceeds the I/O timeout; intentional waiting must not consume that timeout.
+        for mode, endpoint in (("off", plain), ("on", secure)):
+            with endpoint.connection_condition:
+                assert endpoint.connection_condition.wait_for(
+                    lambda: endpoint.open_connections == 0, timeout=2,
+                )
+                endpoint.connection_started.clear()
+            server.expected_live_connections = 6
+            server.sampled_connections = []
+            output = directory / f"paced-startup-{mode}.json"
+            arguments = benchmark.copy()
+            for option, value in (("--connections", "6"), ("--workers", "3")):
+                arguments[arguments.index(option) + 1] = value
+            result = subprocess.run(
+                [*arguments, "--tls", mode, "--connect-interval-ms", "300",
+                 "--timeout", "1", "--output", str(output)],
+                capture_output=True, text=True, timeout=15,
+            )
+            server.expected_live_connections = 0
+            assert result.returncode == 0, result.stdout + result.stderr
+            arrivals = sorted(endpoint.connection_started)
+            assert len(arrivals) == 6, arrivals
+            # Allow handler scheduling skew; independent worker pacers would span only ~0.3 s.
+            assert arrivals[-1] - arrivals[0] >= 1.2, arrivals
+            assert server.sampled_connections == [6] * 4, server.sampled_connections
+            assert server.requested_lease_seconds >= 69
+            paced = json.loads(output.read_text())
+            assert paced["configuration"]["connect_interval_ms"] == 300
+            assert paced["status"] == "completed"
+            assert all(entry["issued"] == 2 and entry["completed"] == 2 and entry["errors"] == 0
+                       for entry in paced["results"]), paced["results"]
+
+        # Reject invalid pacing locally rather than acquiring a workload with a different value.
+        for interval in ("-1", "1001", "0.5", "invalid"):
+            stops_before = server.stop_requests
+            result = subprocess.run(
+                [*benchmark, "--connect-interval-ms", interval],
+                capture_output=True, text=True, timeout=15,
+            )
+            assert result.returncode == 1, result.stdout + result.stderr
+            assert "Invalid nonnegative integer" in result.stderr, result.stderr
+            assert server.stop_requests == stops_before
 
         # Multiple workers must stay live at every boundary, with independent measured limits.
         server.expected_live_connections = 2
@@ -1378,14 +1425,17 @@ with tempfile.TemporaryDirectory(prefix="winlin-client-registration-") as tempor
             assert "Cannot start load workers" in report["failure"], report
 
         # Every failure stage must release parked workers and stop the benchmark lease.
-        for stage in ("setup", "warmup", "baseline", "final", "later-baseline", "later-final"):
+        for stage in ("setup", "paced-setup", "warmup", "baseline", "final",
+                      "later-baseline", "later-final"):
             output = directory / f"{stage}-failure.json"
             stops_before = server.stop_requests
             arguments = [*multiple_workers, "--tls", "off", "--output", str(output)]
             with socket.socket() as refused:
                 refused.bind(("127.0.0.1", 0))
-                if stage == "setup":
+                if stage in ("setup", "paced-setup"):
                     server.workload_port_override = refused.getsockname()[1]
+                    if stage == "paced-setup":
+                        arguments.extend(["--connect-interval-ms", "1000"])
                 elif stage == "warmup":
                     plain.fail_workload = True
                     plain.fail_warmup = True
@@ -1407,7 +1457,7 @@ with tempfile.TemporaryDirectory(prefix="winlin-client-registration-") as tempor
             assert report["status"] == "failed", report
             assert len(report["results"]) == (1 if stage.startswith("later-") else 0), report
             assert server.stop_requests == stops_before + 1
-            if stage not in ("setup", "warmup"):
+            if stage not in ("setup", "paced-setup", "warmup"):
                 assert "Server rejected control request (HTTP 503)" in report["failure"], report
             with plain.connection_condition:
                 assert plain.connection_condition.wait_for(
@@ -1455,7 +1505,7 @@ with tempfile.TemporaryDirectory(prefix="winlin-client-registration-") as tempor
         handshake_worker.start()
         try:
             for stage, cancellation in (
-                ("start", signal.SIGINT), ("setup", signal.SIGINT),
+                ("start", signal.SIGINT), ("setup", signal.SIGINT), ("pacing", signal.SIGINT),
                 ("warmup", signal.SIGINT), ("measurement", signal.SIGINT),
                 ("measurement", signal.SIGTERM), ("later-repetition", signal.SIGINT),
                 ("cleanup-failure", signal.SIGINT),
@@ -1474,6 +1524,9 @@ with tempfile.TemporaryDirectory(prefix="winlin-client-registration-") as tempor
                 plain.workload_requests = 0
                 server.pause_start = stage == "start"
                 server.fail_stop = stage == "cleanup-failure"
+                if stage == "pacing":
+                    arguments.extend(["--connect-interval-ms", "1000"])
+                    connections_before = plain.connections_created
                 if stage == "setup":
                     arguments[arguments.index("--tls") + 1] = "on"
                     server.workload_port_override = handshake.server_address[1]
@@ -1490,6 +1543,11 @@ with tempfile.TemporaryDirectory(prefix="winlin-client-registration-") as tempor
                     assert server.start_seen.wait(5), "Client never acquired a run"
                     if stage == "setup":
                         assert handshake.hello_received.wait(5), "TLS setup did not start"
+                    elif stage == "pacing":
+                        with plain.connection_condition:
+                            assert plain.connection_condition.wait_for(
+                                lambda: plain.connections_created > connections_before, timeout=5,
+                            ), "Paced connection setup did not start"
                     elif stage == "later-repetition":
                         assert plain.request_paused.wait(5), "Second repetition did not start"
                     elif stage == "warmup":

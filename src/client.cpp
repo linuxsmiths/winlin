@@ -665,6 +665,53 @@ struct LoadConnection {
     }
 };
 
+// Coordinate optional startup spacing across all load workers, never during request generation.
+// trials() owns this until its workers join. The mutex covers socket creation as well as waiting,
+// so descheduled workers cannot release a reserved slot and later create an accidental burst.
+class ConnectionPacer {
+    const std::chrono::milliseconds interval_;
+    const std::atomic<bool>& abort_;
+    std::mutex mutex_;
+    Clock::time_point next_start_{};
+
+public:
+    // Retain the trial's failure flag so queued workers can leave setup without waiting their turn.
+    ConnectionPacer(unsigned interval_ms, const std::atomic<bool>& abort)
+        : interval_(interval_ms), abort_(abort) {
+    }
+
+    // Failure and cancellation still unwind through the caller's existing worker barriers.
+    void check() const {
+        check_interruption();
+        if (abort_) {
+            throw std::runtime_error("Connection setup aborted after another worker failed");
+        }
+    }
+
+    // Start at most one connection per interval globally; disabled mode preserves parallel setup.
+    Fd connect(const Target& target) {
+        check();
+        if (interval_.count() == 0) {
+            return connect_socket(target.host, target.port);
+        }
+
+        std::lock_guard lock(mutex_);
+        auto now = Clock::now();
+        while (now < next_start_) {
+            check();
+            std::this_thread::sleep_until(
+                std::min(next_start_, now + std::chrono::milliseconds(20)));
+            now = Clock::now();
+        }
+        check();
+
+        // Schedule from the actual attempt, not a reservation that could accumulate catch-up work.
+        auto socket = connect_socket(target.host, target.port);
+        next_start_ = Clock::now() + interval_;
+        return socket;
+    }
+};
+
 // Run benchmark requests over several connections using one thread, rather than one thread per
 // connection. trials() creates the worker threads and divides the connections between them.
 // This class does not create a thread itself; its methods run on the thread created by trials().
@@ -716,6 +763,33 @@ class LoadWorker {
         }
     }
 
+    // Complete newly opened connections within one I/O timeout, excluding intentional pacing.
+    // Previously completed connections stay idle and are not counted again or reconnected.
+    void finish_setup(unsigned pending, const ConnectionPacer& pacer) {
+        const auto deadline = Clock::now() + std::chrono::duration<double>(config_.timeout);
+        Stats unused;
+        while (pending) {
+            pacer.check();
+            if (Clock::now() >= deadline) {
+                throw std::runtime_error("Connection setup timed out");
+            }
+            const int events = poller_.wait(events_.data(), events_.size(), 20);
+            for (int i = 0; i < events; ++i) {
+                auto& connection = *connections_.at(events_[i].data.fd);
+                if (connection.state == LoadConnection::State::idle) {
+                    continue;
+                }
+                // Advance TCP/TLS setup without generating warmup or measured requests.
+                if (connection.pump(target_, config_, payload_, unused, request_timeout_)) {
+                    --pending;
+                    set_events(connection, 0);
+                } else {
+                    set_events(connection, connection.socket.want);
+                }
+            }
+        }
+    }
+
 public:
     // target: Target details (host, port, pin, run_id) for this worker's connections.
     // config: RunConfig details (method, sizes, counts, timeouts) for this worker's requests.
@@ -731,43 +805,28 @@ public:
 
     // Complete and pin every handshake before warmup, keeping connection setup out of measured
     // load.
-    void setup(SSL_CTX* ctx, unsigned count) {
+    void setup(SSL_CTX* ctx, unsigned count, ConnectionPacer& pacer) {
         for (unsigned i = 0; i < count; ++i) {
             check_interruption();
             // Connect to the server and create a LoadConnection for it.
             // connect_socket() may return before the nonblocking TCP connection has completed.
             // pump() finishes TCP/TLS setup when readiness events arrive.
-            auto connection = std::make_unique<LoadConnection>(
-                connect_socket(target_.host, target_.port), ctx, target_);
+            auto connection =
+                std::make_unique<LoadConnection>(pacer.connect(target_), ctx, target_);
             const int fd = connection->socket.fd.value;
             // Register the connection's socket fd with epoll for both read and write events
             poller_.set(fd, EPOLLIN | EPOLLOUT, true);
             connection->registered_events = EPOLLIN | EPOLLOUT;
             connections_.emplace(fd, std::move(connection));
+
+            // Paced workers finish each handshake before opening another connection. Otherwise
+            // early sockets could sit unserviced throughout a deliberately long startup phase.
+            if (config_.connect_interval_ms) {
+                finish_setup(1, pacer);
+            }
         }
-        const auto deadline = Clock::now() + std::chrono::duration<double>(config_.timeout);
-        unsigned ready{};
-        Stats unused;
-        while (ready != count) {
-            check_interruption();
-            if (Clock::now() >= deadline) {
-                throw std::runtime_error("Connection setup timed out");
-            }
-            const int events = poller_.wait(events_.data(), events_.size(), 20);
-            for (int i = 0; i < events; ++i) {
-                auto& connection = *connections_.at(events_[i].data.fd);
-                if (connection.state == LoadConnection::State::idle) {
-                    continue;
-                }
-                // Advance TCP/TLS setup; more readiness events and pump() calls may be needed.
-                // payload_ is not used here, but we pass it to satisfy the pump() signature.
-                if (connection.pump(target_, config_, payload_, unused, request_timeout_)) {
-                    ++ready;
-                    set_events(connection, 0);
-                } else {
-                    set_events(connection, connection.socket.want);
-                }
-            }
+        if (!config_.connect_interval_ms) {
+            finish_setup(count, pacer);
         }
     }
 
@@ -934,6 +993,7 @@ void trials(SSL_CTX* ctx, const Target& target, const RunConfig& config,
     std::latch setup_done(config.workers), warmup_done(config.workers);
     std::barrier gate(static_cast<std::ptrdiff_t>(config.workers + 1));
     std::atomic<bool> abort{};
+    ConnectionPacer pacer(config.connect_interval_ms, abort);
     std::atomic<std::uint64_t> warmup_issued{}, issued{};
     bool finished = false;
     Clock::time_point warmup_start, measure_start;
@@ -961,8 +1021,10 @@ void trials(SSL_CTX* ctx, const Target& target, const RunConfig& config,
                     // One LoadWorker per worker thread
                     worker = std::make_unique<LoadWorker>(target, config, payload, headers);
                     // setup() opens and handshakes the worker's share of connections
-                    worker->setup(ctx, config.connections / config.workers +
-                                           (index < config.connections % config.workers ? 1 : 0));
+                    worker->setup(ctx,
+                                  config.connections / config.workers +
+                                      (index < config.connections % config.workers ? 1 : 0),
+                                  pacer);
                 } catch (const std::exception& error) {
                     fail(error.what());
                 }
@@ -1135,6 +1197,7 @@ RunConfig configuration(const Args& args) {
     config.put_size = object_size(args.get("--put-size", "4KiB"));
     config.get_percent = number(args.get("--get-percent", "50"), 100);
     config.connections = number(args.get("--connections", "256"), 16384);
+    config.connect_interval_ms = number(args.get("--connect-interval-ms", "0"), 1000);
     config.workers =
         number(args.get("--workers",
                         std::to_string(std::min(
@@ -1557,6 +1620,13 @@ int run_benchmark(Target target, const RunConfig& config, const std::optional<fs
             "work and does not establish hardware TLS offload or end-to-end zero-copy. "
             "File pages may still be subject to OS memory pressure.");
     }
+    if (config.connect_interval_ms) {
+        notes.emplace_back(
+            "Connection startup is paced globally across client workers. Each paced connection "
+            "completes TCP/TLS setup before its worker opens another. Intentional spacing is "
+            "excluded from setup I/O timeouts, warmup, and measured telemetry/latency/throughput; "
+            "requests remain closed-loop and unpaced.");
+    }
     const auto telemetry = capabilities.at("telemetry");
     const auto unavailable = telemetry.value("unavailable_metrics", std::vector<std::string>{});
     if (std::find(unavailable.begin(), unavailable.end(), "voluntary_context_switches") !=
@@ -1600,13 +1670,22 @@ int run_benchmark(Target target, const RunConfig& config, const std::optional<fs
     };
     try {
         check_interruption();
-        const Json settings{{"tls", config.tls},
-                            {"cipher", config.cipher},
-                            {"workers", config.server_workers},
-                            {"get_response_data", config.get_response_data},
-                            {"lease_seconds", static_cast<unsigned>(std::ceil(
-                                                  RunConfig::warmup_seconds + config.duration +
-                                                  3 * config.timeout + 60))}};
+        // Paced workers handshake serially, and telemetry renews the lease only after warmup.
+        // Budget their largest connection share plus the global spacing, not just one timeout.
+        const auto connections_per_worker =
+            (config.connections + config.workers - 1) / config.workers;
+        const double setup_timeout =
+            config.timeout * (config.connect_interval_ms ? connections_per_worker : 1);
+        const double setup_spacing =
+            (config.connections - 1) * (config.connect_interval_ms / 1000.0);
+        const Json settings{
+            {"tls", config.tls},
+            {"cipher", config.cipher},
+            {"workers", config.server_workers},
+            {"get_response_data", config.get_response_data},
+            {"lease_seconds", static_cast<unsigned>(std::ceil(
+                                  RunConfig::warmup_seconds + config.duration + setup_timeout +
+                                  setup_spacing + 2 * config.timeout + 60))}};
         const auto started = command("/v1/benchmark/start", settings.dump());
         run_id = started.at("run_id");
         // Consume an in-flight start reply before honoring cancellation: cleanup needs this ID.
@@ -1865,6 +1944,7 @@ std::string benchmark_command(std::string_view executable, const std::string& ta
     }
     command << " --connections " << config.connections;
     command << " --workers " << config.workers;
+    command << " --connect-interval-ms " << config.connect_interval_ms;
     command << " --duration " << config.duration;
     command << " --requests " << config.requests;
     command << " --repetitions " << config.repetitions;
@@ -2082,6 +2162,7 @@ int main(int argc, char** argv) {
                    "           if shared/copy was selected; PUT/mixed are unsupported.\n"
                    "           [--put-size 4KiB] [--get-percent 50] [--connections 256]\n"
                    "           [--workers N] [--duration 30] [--requests 0]\n"
+                   "           [--connect-interval-ms 0] (0-1000; global startup spacing only)\n"
                    "           [--repetitions 3] [--timeout 10] [--output FILE] [--cipher SUITE]\n"
                    "winlin run --target FILE --benchmark "
                    "context-switch|syscall|allocation|thread-create|lock-contention\n"
@@ -2103,8 +2184,8 @@ int main(int argc, char** argv) {
                    "           One fresh region per repetition; first touch only, no --duration.\n"
                    "Without --output, results are displayed in the console only.\n"
                    "A fixed two-second warmup runs once before all repetitions.\n"
-                   "Closed-loop persistent HTTP/HTTPS; paced load and handshake tests are not "
-                   "implemented yet.\n";
+                   "Closed-loop persistent HTTP/HTTPS; request pacing and handshake benchmarking "
+                   "are not implemented yet.\n";
             return 0;
         }
         ensure_file_descriptor_limit("Client");
@@ -2134,7 +2215,7 @@ int main(int argc, char** argv) {
             args.allow({"--target", "--method", "--get-size", "--get-response-data", "--put-size",
                         "--get-percent", "--connections", "--workers", "--duration", "--requests",
                         "--repetitions", "--timeout", "--output", "--cipher", "--tls",
-                        "--server-workers", "--benchmark"});
+                        "--server-workers", "--benchmark", "--connect-interval-ms"});
             const auto config = configuration(args);
             auto target = load_target(args.require("--target"));
             std::optional<fs::path> output;

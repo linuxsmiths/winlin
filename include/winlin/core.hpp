@@ -492,6 +492,8 @@ struct RunConfig {
     unsigned connections{256};
     // How many concurrent client workers to start
     unsigned workers{1};
+    // Minimum global spacing between connection starts, before warmup; zero preserves burst setup.
+    unsigned connect_interval_ms{};
     // Warm the persistent connections once before all measured repetitions.
     static constexpr double warmup_seconds = 2;
     // Benchmark duration in seconds. The benchmark will run for this long, and then stop.
@@ -527,7 +529,7 @@ struct RunConfig {
             workers > connections || !repetitions || repetitions > 1000 || duration <= 0 ||
             !std::isfinite(duration) || duration > 86400 || timeout <= 0 ||
             !std::isfinite(timeout) || timeout > 3600 || get_size > max_object_size ||
-            put_size > max_object_size || get_percent > 100) {
+            put_size > max_object_size || get_percent > 100 || connect_interval_ms > 1000) {
             throw std::invalid_argument("Run configuration is outside supported limits");
         }
     }
@@ -546,6 +548,7 @@ struct RunConfig {
                 {"get_percent", get_percent},
                 {"connections", connections},
                 {"workers", workers},
+                {"connect_interval_ms", connect_interval_ms},
                 {"warmup_seconds", warmup_seconds},
                 {"warmup_scope", "benchmark"},
                 {"duration_seconds", duration},

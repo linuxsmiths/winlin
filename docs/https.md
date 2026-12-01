@@ -250,6 +250,21 @@ CPUs, and connection count. Connections are configurable from 1 to 16,384,
 subject to file descriptor, memory, server, and other host limits.
 `--timeout` bounds connection setup and individual requests (default 10 seconds).
 
+`--connect-interval-ms 0` preserves the default burst-style connection setup.
+For paths sensitive to connection bursts, such as Windows-to-WSL TCP forwarding,
+an integer from 1 to 1000 sets the minimum spacing between connection starts
+**across all client workers**, for example `--connect-interval-ms 50`.
+Each paced worker finishes TCP/TLS setup before opening its next connection;
+`--timeout` applies separately to each paced connection, not to intentional waiting.
+Startup and pacing finish before the fixed warmup and measurement, so requests
+remain unpaced and closed-loop. Reports record `configuration.connect_interval_ms`.
+The client extends its server lease to budget the spacing and serialized handshakes;
+extreme settings can exceed the server's seven-day maximum lease and are rejected.
+Pacing changes connection establishment, not the selected transport, cipher,
+connection count, or workload. It can help diagnose or work around forwarding
+startup failures, but does not fix a faulty proxy or remove its measured overhead.
+The interactive menu retains the default of zero; use the CLI to enable pacing.
+
 `--requests 0` means duration-only. A nonzero request limit is shared across all
 workers and stops new issuance when reached, or when the duration expires,
 whichever comes first. In-flight requests are drained, subject to the request
