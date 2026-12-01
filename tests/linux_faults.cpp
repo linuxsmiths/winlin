@@ -151,10 +151,10 @@ int tls_descriptor(const ssl_st* session) {
     return get_fd(session);
 }
 
-// Cross a request deadline at a known readiness/read boundary, rather than relying on server
-// timing.
+// Cross the deadline tests' one-second timeout at a known readiness/read boundary, rather than
+// requiring short timeouts that can expire during warmup on a busy or virtualized host.
 void delay_response() {
-    timespec remaining{0, 100000000};
+    timespec remaining{2, 0};
     while (nanosleep(&remaining, &remaining) != 0) {
         if (errno != EINTR) {
             std::perror("Fatal winlin test shim nanosleep error");

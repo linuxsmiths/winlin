@@ -548,6 +548,8 @@ class RegistrationHandler(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/v1/object?size="):
             measuring, pause = self.observe_workload()
+            if not measuring and self.server.warmup_response_delay:
+                time.sleep(self.server.warmup_response_delay)
             if pause:
                 self.server.request_paused.set()
                 assert self.server.release_request.wait(10), "Paused workload was not released"
@@ -785,6 +787,7 @@ with tempfile.TemporaryDirectory(prefix="winlin-client-registration-") as tempor
         endpoint.open_connections = 0
         endpoint.connections_created = 0
         endpoint.warmup_requests = 0
+        endpoint.warmup_response_delay = 0
         endpoint.first_warmup_request = None
         endpoint.workload_requests = 0
         endpoint.pause_request_at = 0
@@ -1309,7 +1312,11 @@ with tempfile.TemporaryDirectory(prefix="winlin-client-registration-") as tempor
                                entry["errors"] == 0 for entry in report["results"])
                     assert endpoint.puts_verified > 2 * expected_puts
 
-            # Inject delay at the two distinct boundaries that previously admitted expired I/O.
+            # Slow unmeasured replies ensure these deadline checks cannot rely on sub-50 ms
+            # fixture scheduling. The actual deadline faults remain armed only after warmup.
+            plain.warmup_response_delay = 0.1
+            # A one-second request timeout leaves warmup scheduling headroom. The shim's
+            # two-second delay still expires I/O at each of the two measurement boundaries.
             for variable, marker in (
                 ("WINLIN_TEST_LATE_READY", "delayed ready response"),
                 ("WINLIN_TEST_LATE_RECV", "delayed received response"),
@@ -1317,7 +1324,7 @@ with tempfile.TemporaryDirectory(prefix="winlin-client-registration-") as tempor
                 output = directory / f"{variable}.json"
                 server.measurement_marker = directory / f"{variable}.ready"
                 result = subprocess.run(
-                    [*single_repetition, "--tls", "off", "--timeout", "0.05",
+                    [*single_repetition, "--tls", "off", "--timeout", "1",
                      "--output", str(output)],
                     capture_output=True, text=True, timeout=15,
                     env=dict(os.environ, LD_PRELOAD=faults, WINLIN_TEST_DATA_PORT=str(plain.server_port),
@@ -1332,6 +1339,7 @@ with tempfile.TemporaryDirectory(prefix="winlin-client-registration-") as tempor
                 assert repetition["first_error"] == "Request timed out", repetition
                 assert repetition["latency"]["samples"] == 0, repetition
                 assert result.stderr.count("became dead:") == 1, result.stderr
+            plain.warmup_response_delay = 0
 
             # Teardown has a known injected CPU cost. Neither final process counters nor the
             # final control sample may include it; both workload connections must still be live.

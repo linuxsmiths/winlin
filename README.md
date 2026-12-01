@@ -168,6 +168,26 @@ inherited hard limit is too low, startup fails with instructions to raise it for
 the login/service; help remains available. Only the launched process is
 affected; no system-wide settings or hard limits are changed.
 
+For a Linux server inside **WSL2's default NAT network**, start it with
+`./scripts/run-server.sh --bind 0.0.0.0`. In Administrator PowerShell on the Windows
+host, forward its control and workload ports to a remote Linux client:
+
+```powershell
+.\scripts\setup-wsl-forwarding.ps1                       # Client: 172.16.0.14
+.\scripts\setup-wsl-forwarding.ps1 -ClientIP 172.16.0.20   # Override the allowed client
+# Optionally select a distribution instead of the default:
+.\scripts\setup-wsl-forwarding.ps1 -Distribution Ubuntu-24.04
+```
+
+The helper detects the Windows address used to reach the client and the WSL
+address, forwards TCP 38080/38444/38445, and creates a client-scoped Windows
+firewall rule. It prints the exact Linux registration command. Rerun after WSL
+restarts to refresh its IP; existing unrelated listeners/proxies are rejected.
+Other firewall rules and network/Linux firewalls are not changed. WSL mirrored
+networking does not need these NAT proxies. TCP proxying adds overhead and can
+become the bottleneck: use this for functional testing, not native OS performance
+comparisons.
+
 On **Windows Server 2022 or Windows 11, x86_64**, use PowerShell:
 
 ```powershell

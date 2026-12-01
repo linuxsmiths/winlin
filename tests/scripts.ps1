@@ -169,6 +169,8 @@ finally {
     }
 }
 
+& (Join-Path $PSScriptRoot 'wsl_forwarding.ps1')
+
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
     $null = Get-Command Set-Acl -CommandType Cmdlet
