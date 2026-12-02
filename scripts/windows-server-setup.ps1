@@ -10,23 +10,6 @@ function ConvertTo-WinlinServerAddress {
     return $parsed.ToString()
 }
 
-# Read netsh's executable dump syntax, not localized human-readable field labels.
-function Get-WinlinHttpEntry {
-    param([string[]]$Configuration, [string]$Kind, [string]$Key, [string]$Value)
-    $entry = $null
-    foreach ($line in $Configuration) {
-        if ($line -notmatch "^\s*add\s+$Kind\s+") { continue }
-        $fields = @{}
-        foreach ($token in [regex]::Matches($line, '(\w+)=(?:"([^"]*)"|(\S+))')) {
-            $fields[$token.Groups[1].Value] = $token.Groups[2].Value + $token.Groups[3].Value
-        }
-        if ($fields[$Key] -ne $Value) { continue }
-        if ($null -ne $entry) { throw "Multiple HTTP.sys entries for $Value; resolve them manually." }
-        $entry = $fields
-    }
-    return $entry
-}
-
 # Transfer only marked Winlin proxies and maintain a narrowly scoped native firewall rule.
 function Initialize-WinlinServerNetwork {
     param([string]$BindAddress, [int[]]$Ports, [string]$ClientIP)

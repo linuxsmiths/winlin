@@ -24,6 +24,21 @@ function Get-WinlinUserSid {
     return [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 }
 
+# Query exact native records: netsh dump can omit existing SSL bindings and URL reservations.
+function Get-WinlinHttpEntry {
+    param([ValidateSet('sslcert', 'urlacl')][string]$Kind, [string]$Value)
+    if (-not ('Winlin.HttpConfiguration' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'windows-http-config.cs')
+    }
+    if ($Kind -eq 'sslcert') {
+        $endpoint = [regex]::Match($Value, '^(\d+\.\d+\.\d+\.\d+):(\d+)$')
+        if (-not $endpoint.Success) { throw "Expected an IPv4:port TLS endpoint: $Value" }
+        return [Winlin.HttpConfiguration]::GetSslBinding(
+            $endpoint.Groups[1].Value, [int]$endpoint.Groups[2].Value)
+    }
+    return [Winlin.HttpConfiguration]::GetUrlReservation($Value)
+}
+
 # PowerShell does not turn native exit codes into exceptions, even with ErrorActionPreference=Stop.
 function Invoke-WinlinNative {
     param([Parameter(Mandatory)][string]$File, [string[]]$Arguments = @())

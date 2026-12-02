@@ -12,7 +12,8 @@ function Invoke-ServerSetupFixture {
         ExistingUrls = @(); BadBinding = $false; BadUrl = $false
         FirewallExists = $false; FirewallGroup = 'Winlin native server'; FirewallClient = '172.16.0.14'
         Marker = $true; Proxies = @{}; FailUrlPort = 0
-        Calls = @(); CreatedUrls = @(); CreatedBindings = @(); AllowedClient = ''
+        Calls = @(); Queries = @(); QueryFailure = $false
+        CreatedUrls = @(); CreatedBindings = @(); AllowedClient = ''
     }
     foreach ($key in $Overrides.Keys) { $state[$key] = $Overrides[$key] }
     $statePath = Join-Path $fixture 'state.json'
@@ -97,27 +98,44 @@ function Remove-Item {
     $script:fixtureState.Calls += "remove:$LiteralPath"
     Save-FixtureState
 }
-# Emit executable dump syntax and retain every write, including cleanup attempts.
+# Model exact native records even when netsh dump omits all endpoint configuration.
+function Get-WinlinHttpEntry {
+    param($Kind, $Value)
+    $script:fixtureState.Queries += "$Kind $Value"
+    Save-FixtureState
+    if ($script:fixtureState.QueryFailure) { throw 'HTTP.sys configuration query failed: Access is denied.' }
+    if ($Kind -eq 'sslcert') {
+        if (-not $script:fixtureState.BindingExists) { return $null }
+        $tls12 = 'enable'
+        if ($script:fixtureState.BadBinding) { $tls12 = 'disable' }
+        return @{
+            certhash = $script:fixturePublicCertificate.Thumbprint
+            appid = '{49071664-1d0a-4a82-bbb2-72878abc7ca2}'; certstorename = 'MY'
+            disablehttp2 = 'enable'; disablequic = 'enable'; disablelegacytls = 'enable'
+            disabletls12 = $tls12; disabletls13 = 'disable'
+            dsmapperusage = 'disable'; clientcertnegotiation = 'disable'; reject = 'disable'
+        }
+    }
+    foreach ($port in $script:fixtureState.ExistingUrls) {
+        $scheme = 'http'
+        if ($port -eq 38445) { $scheme = 'https' }
+        if ($Value -ne "$scheme`://172.16.0.15:$port/") { continue }
+        $sid = 'S-1-5-21-1-2-3-1001'
+        if ($script:fixtureState.BadUrl) { $sid = 'S-1-1-0' }
+        return @{ sddl = "D:(A;;GX;;;$sid)" }
+    }
+    return $null
+}
+# Retain every netsh write, including cleanup, and reject duplicate resource creation.
 function Invoke-WinlinNative {
     param($File, $Arguments)
     if ($File -ne 'netsh.exe') { throw "Unexpected native tool: $File" }
-    if (($Arguments -join ' ') -eq 'http dump') {
-        if ($script:fixtureState.BindingExists) {
-            $tls12 = 'enable'
-            if ($script:fixtureState.BadBinding) { $tls12 = 'disable' }
-            "add sslcert ipport=172.16.0.15:38445 certhash=$($script:fixturePublicCertificate.Thumbprint) appid={49071664-1d0a-4a82-bbb2-72878abc7ca2} certstorename=MY disablehttp2=enable disablequic=enable disablelegacytls=enable disabletls12=$tls12"
-        }
-        foreach ($port in $script:fixtureState.ExistingUrls) {
-            $scheme = 'http'
-            if ($port -eq 38445) { $scheme = 'https' }
-            $sid = 'S-1-5-21-1-2-3-1001'
-            if ($script:fixtureState.BadUrl) { $sid = 'S-1-1-0' }
-            "add urlacl url=`"$scheme`://172.16.0.15:$port/`" sddl=`"D:(A;;GX;;;$sid)`""
-        }
-        return
-    }
+    if (($Arguments -join ' ') -eq 'http dump') { return }
     $script:fixtureState.Calls += $Arguments -join ' '
     Save-FixtureState
+    if (($Arguments -join ' ') -like 'http add sslcert*' -and $script:fixtureState.BindingExists) {
+        throw 'SSL Certificate add failed, Error: 183'
+    }
     if ($Arguments -contains 'add' -and
         $Arguments -contains "url=http://172.16.0.15:$($script:fixtureState.FailUrlPort)/") {
         throw 'simulated URL provisioning failure'
@@ -201,7 +219,8 @@ Initialize-WinlinServerNetwork -BindAddress 172.16.0.15 -Ports @(38080, 38444, 3
 
     $ready = @{ BindingExists = $true; ExistingUrls = @(38080, 38444, 38445); FirewallExists = $true }
     $result = Invoke-ServerSetupFixture -Overrides ($ready + @{ Admin = $false })
-    if ($result.State.Calls.Count -or $result.State.CreatedUrls.Count -or $result.State.CreatedBindings.Count) {
+    if ($result.State.Calls.Count -or $result.State.CreatedUrls.Count -or $result.State.CreatedBindings.Count -or
+        $result.State.Queries.Count -ne 4) {
         throw 'Already-configured non-elevated launch modified resources.'
     }
     $result = Invoke-ServerSetupFixture -Overrides ($ready + @{ FirewallClient = '172.16.0.99' })
@@ -212,6 +231,7 @@ Initialize-WinlinServerNetwork -BindAddress 172.16.0.15 -Ports @(38080, 38444, 3
 
     foreach ($overrides in @(
         @{ Admin = $false },
+        ($ready + @{ QueryFailure = $true }),
         ($ready + @{ BadBinding = $true }),
         ($ready + @{ BadUrl = $true })
     )) {

@@ -18,7 +18,6 @@ if ($Port -eq $HttpPort -or $Port -eq $HttpsPort -or $HttpPort -eq $HttpsPort) {
 }
 $state = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StateDirectory)
 $sddl = "D:(A;;GX;;;$(Get-WinlinUserSid))"
-$httpConfiguration = @(Invoke-WinlinNative -File netsh.exe -Arguments @('http', 'dump'))
 $url = "http://${BindAddress}:$Port/"
 $createdCertificate = $false
 $httpUrl = "http://${BindAddress}:$HttpPort/"
@@ -60,7 +59,7 @@ try {
     $thumbprint = $certificate.Thumbprint
     $bindingEndpoint = "${BindAddress}:$HttpsPort"
     # Reuse only an identical binding. Never change another application's certificate or TLS policy.
-    $binding = Get-WinlinHttpEntry -Configuration $httpConfiguration -Kind sslcert -Key ipport -Value $bindingEndpoint
+    $binding = Get-WinlinHttpEntry -Kind sslcert -Value $bindingEndpoint
     $expectedBinding = @{
         certhash = $thumbprint; certstorename = 'MY'; appid = '{49071664-1d0a-4a82-bbb2-72878abc7ca2}'
         disablehttp2 = 'enable'; disablequic = 'enable'; disablelegacytls = 'enable'; disabletls12 = 'enable'
@@ -86,7 +85,7 @@ try {
         $createdBindings += $bindingEndpoint
     }
     foreach ($reservation in @($url, $httpUrl, $httpsUrl)) {
-        $existing = Get-WinlinHttpEntry -Configuration $httpConfiguration -Kind urlacl -Key url -Value $reservation
+        $existing = Get-WinlinHttpEntry -Kind urlacl -Value $reservation
         if ($null -ne $existing) {
             if ($existing['sddl'] -ne $sddl) {
                 throw "URL reservation $reservation does not grant exclusive listen access to this account; resolve it manually."

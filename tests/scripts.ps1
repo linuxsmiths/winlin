@@ -191,6 +191,7 @@ finally {
 }
 
 & (Join-Path $PSScriptRoot 'wsl_forwarding.ps1')
+& (Join-Path $PSScriptRoot 'http_config.ps1')
 & (Join-Path $PSScriptRoot 'server_setup.ps1')
 
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {

@@ -98,6 +98,11 @@ proxies and firewall rules are untouched; other allow rules may still grant
 additional access. Azure NSG rules are **not** changed: allow the same TCP ports
 from the client in your VNet, never from the public internet.
 
+Existing HTTP.sys resources are queried through the native configuration API,
+not `netsh http dump`, which can omit bindings and reservations. The small
+read-only interop helper is compiled by PowerShell; no additional tools or
+server rebuild are needed.
+
 `-ClientIP` is optional for existing manually managed firewall configurations.
 Without it, the launcher leaves firewall rules unchanged and warns on non-loopback
 addresses. Use `127.0.0.1` for loopback-only operation.
