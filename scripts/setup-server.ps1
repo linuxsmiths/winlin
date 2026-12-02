@@ -18,6 +18,7 @@ if ($Port -eq $HttpPort -or $Port -eq $HttpsPort -or $HttpPort -eq $HttpsPort) {
 }
 $state = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StateDirectory)
 $sddl = "D:(A;;GX;;;$(Get-WinlinUserSid))"
+$accessSignature = Get-WinlinUrlAccessSignature -Sddl $sddl
 $url = "http://${BindAddress}:$Port/"
 $createdCertificate = $false
 $httpUrl = "http://${BindAddress}:$HttpPort/"
@@ -87,7 +88,8 @@ try {
     foreach ($reservation in @($url, $httpUrl, $httpsUrl)) {
         $existing = Get-WinlinHttpEntry -Kind urlacl -Value $reservation
         if ($null -ne $existing) {
-            if ($existing['sddl'] -ne $sddl) {
+            $existingSignature = Get-WinlinUrlAccessSignature -Sddl $existing['sddl']
+            if ($existingSignature -ne $accessSignature) {
                 throw "URL reservation $reservation does not grant exclusive listen access to this account; resolve it manually."
             }
             continue

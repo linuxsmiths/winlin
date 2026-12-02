@@ -102,6 +102,9 @@ Existing HTTP.sys resources are queried through the native configuration API,
 not `netsh http dump`, which can omit bindings and reservations. The small
 read-only interop helper is compiled by PowerShell; no additional tools or
 server rebuild are needed.
+URL permissions are compared after resolving SID aliases such as `LA`, rather
+than by SDDL text. Different-account grants, extra access rules, and broader
+listen/delegate permissions still cause a conflict.
 
 `-ClientIP` is optional for existing manually managed firewall configurations.
 Without it, the launcher leaves firewall rules unchanged and warns on non-loopback

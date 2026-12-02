@@ -24,6 +24,18 @@ function Get-WinlinUserSid {
     return [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 }
 
+# Compare resolved DACL bytes, not SDDL spelling: Windows can abbreviate a full SID as LA.
+# Owner/group text does not grant listen access; every allow/deny ACE remains part of the match.
+function Get-WinlinUrlAccessSignature {
+    param([string]$Sddl)
+    $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($Sddl)
+    $acl = $descriptor.DiscretionaryAcl
+    if ($null -eq $acl) { return $null }
+    $binary = [byte[]]::new($acl.BinaryLength)
+    $acl.GetBinaryForm($binary, 0)
+    return [Convert]::ToBase64String($binary)
+}
+
 # Query exact native records: netsh dump can omit existing SSL bindings and URL reservations.
 function Get-WinlinHttpEntry {
     param([ValidateSet('sslcert', 'urlacl')][string]$Kind, [string]$Value)

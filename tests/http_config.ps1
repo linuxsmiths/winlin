@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+. (Join-Path $root 'scripts/windows-common.ps1')
 if (-not ('Winlin.HttpConfiguration' -as [type])) {
     Add-Type -Path (Join-Path $root 'scripts/windows-http-config.cs')
 }
@@ -66,3 +67,32 @@ finally {
     }
 }
 Write-Host 'Native HTTP.sys record decoding tests passed (no Windows APIs invoked).'
+
+# Windows resolves domain-relative aliases in its security-descriptor parser. Linux cannot
+# execute that parser, so the portable setup fixture separately exercises its normalized result.
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    $aliasAcl = [Security.AccessControl.RawSecurityDescriptor]::new('D:(A;;GX;;;LA)')
+    $administratorSid = $aliasAcl.DiscretionaryAcl[0].SecurityIdentifier.Value
+    $expected = Get-WinlinUrlAccessSignature -Sddl "D:(A;;GX;;;$administratorSid)"
+    foreach ($equivalent in @(
+        'D:(A;;GX;;;LA)',
+        "D:(A;;0x20000000;;;$administratorSid)",
+        'O:SYG:SYD:(A;;GX;;;LA)'
+    )) {
+        if ((Get-WinlinUrlAccessSignature -Sddl $equivalent) -ne $expected) {
+            throw 'Equivalent URL ACL SID/rights notation was rejected.'
+        }
+    }
+    foreach ($conflicting in @(
+        'D:(A;;GA;;;LA)',
+        'D:(A;;GX;;;WD)',
+        'D:(D;;GX;;;LA)',
+        'D:(A;;GX;;;LA)(A;;GX;;;WD)',
+        'D:NO_ACCESS_CONTROL'
+    )) {
+        if ((Get-WinlinUrlAccessSignature -Sddl $conflicting) -eq $expected) {
+            throw 'A conflicting URL ACL was accepted.'
+        }
+    }
+    Write-Host 'Windows URL ACL alias/permission normalization tests passed.'
+}

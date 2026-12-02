@@ -14,6 +14,7 @@ function Invoke-ServerSetupFixture {
         Marker = $true; Proxies = @{}; FailUrlPort = 0
         Calls = @(); Queries = @(); QueryFailure = $false
         CreatedUrls = @(); CreatedBindings = @(); AllowedClient = ''
+        UserSid = 'S-1-5-21-1-2-3-1001'; UseAccountAlias = $false
     }
     foreach ($key in $Overrides.Keys) { $state[$key] = $Overrides[$key] }
     $statePath = Join-Path $fixture 'state.json'
@@ -55,7 +56,12 @@ function Save-FixtureState {
 }
 # Replace only native platform, identity, and privilege operations.
 function Assert-WinlinWindows {}
-function Get-WinlinUserSid { return 'S-1-5-21-1-2-3-1001' }
+function Get-WinlinUserSid { return $script:fixtureState.UserSid }
+# Model native alias resolution only; actual Windows DACL normalization is tested separately.
+function Get-WinlinUrlAccessSignature {
+    param($Sddl)
+    return $Sddl.Replace(';;;LA)', ';;;S-1-5-21-1-2-3-500)')
+}
 function Assert-WinlinAdministrator {
     if (-not $script:fixtureState.Admin) {
         $callers = (Get-PSCallStack | ForEach-Object { "$($_.Command):$($_.ScriptLineNumber)" }) -join ' > '
@@ -120,7 +126,8 @@ function Get-WinlinHttpEntry {
         $scheme = 'http'
         if ($port -eq 38445) { $scheme = 'https' }
         if ($Value -ne "$scheme`://172.16.0.15:$port/") { continue }
-        $sid = 'S-1-5-21-1-2-3-1001'
+        $sid = $script:fixtureState.UserSid
+        if ($script:fixtureState.UseAccountAlias) { $sid = 'LA' }
         if ($script:fixtureState.BadUrl) { $sid = 'S-1-1-0' }
         return @{ sddl = "D:(A;;GX;;;$sid)" }
     }
@@ -223,6 +230,12 @@ Initialize-WinlinServerNetwork -BindAddress 172.16.0.15 -Ports @(38080, 38444, 3
         $result.State.Queries.Count -ne 4) {
         throw 'Already-configured non-elevated launch modified resources.'
     }
+    $result = Invoke-ServerSetupFixture -Overrides ($ready + @{
+        Admin = $false; UserSid = 'S-1-5-21-1-2-3-500'; UseAccountAlias = $true
+    })
+    if ($result.State.Calls.Count -or $result.State.CreatedUrls.Count -or $result.State.CreatedBindings.Count) {
+        throw 'Equivalent account-alias ACL was not reused without mutation.'
+    }
     $result = Invoke-ServerSetupFixture -Overrides ($ready + @{ FirewallClient = '172.16.0.99' })
     if ($result.State.Calls.Count -ne 1 -or $result.State.Calls[0] -ne 'firewall:set' -or
         $result.State.AllowedClient -ne '172.16.0.14') {
@@ -232,6 +245,7 @@ Initialize-WinlinServerNetwork -BindAddress 172.16.0.15 -Ports @(38080, 38444, 3
     foreach ($overrides in @(
         @{ Admin = $false },
         ($ready + @{ QueryFailure = $true }),
+        ($ready + @{ UseAccountAlias = $true }),
         ($ready + @{ BadBinding = $true }),
         ($ready + @{ BadUrl = $true })
     )) {
