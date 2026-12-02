@@ -73,21 +73,22 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Linux client, server, and C++ tests use **gperftools minimal tcmalloc by default**.
-`WINLIN_USE_TCMALLOC` is a CMake switch; to use the system allocator instead:
+**Normal builds on Linux and Windows support per-run allocator selection** in
+the allocation/free benchmark. Use `--allocator system` or `--allocator tcmalloc`,
+or select the allocator in the menu; no special build flags are needed.
+The first configure fetches pinned, hash-verified gperftools source and compiles
+its explicit API without replacing process-wide malloc/new.
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWINLIN_USE_TCMALLOC=OFF
-```
+The process allocator defaults to `system` on both platforms. This changes
+Linux's previous process-wide tcmalloc default, so rerun allocator-sensitive
+network and local baselines rather than mixing old and new builds. Build scripts
+apply the standard profile even when reusing an older build cache. Environment
+metadata records the process allocator; local allocation reports separately
+identify the workload allocator and API. External overrides such as `LD_PRELOAD`
+are not detected.
 
-The build script preserves this cached choice. An enabled option requires
-`libtcmalloc_minimal` (`libgoogle-perftools-dev` on Ubuntu); missing dependencies
-are configuration errors, not a silent fallback. Windows defaults to its native
-allocator and rejects enabling this Linux-only option. Environment metadata
-records the build-selected `allocator` as `tcmalloc_minimal` or `system`; compare
-results with that distinction in mind. External allocator overrides such as
-`LD_PRELOAD` are not detected. This option changes allocation, not the selected
-HTTP/TLS backend, and does not eliminate per-request allocations.
+See [allocation allocator selection](docs/local-benchmarks.md#per-run-allocation-allocator)
+for measurement scope and advanced manual CMake configurations.
 
 See [the HTTPS quickstart](docs/https.md) for certificate setup, registration, workloads,
 results, and current limitations. A deliberately public certificate/key is

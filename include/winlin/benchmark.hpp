@@ -12,6 +12,7 @@ namespace winlin {
 // Describe only per-run tuning. Bind addresses, ports, certificates and OS permissions stay local.
 struct BenchmarkOptions {
     std::string benchmark{"https"}, operation{"minimal-query"}, memory_touch{"none"};
+    std::string allocator{"default"};
     double duration{30};
     unsigned repetitions{3};
     unsigned threads{2};
@@ -50,8 +51,8 @@ struct BenchmarkOptions {
                  (key == "threads" && benchmark == "context-switch") ||
                  (key == "peer_cpu" && benchmark == "cross-core-handoff") ||
                  (benchmark == "allocation" &&
-                  (key == "allocation_size" || key == "live_allocations" ||
-                   key == "memory_touch")) ||
+                  (key == "allocation_size" || key == "live_allocations" || key == "memory_touch" ||
+                   key == "allocator")) ||
                  (benchmark == "page-fault" && key == "region_size") ||
                  (benchmark == "lock-contention" && key == "latency_sample_every"));
             if (!common && !network && !local) {
@@ -123,6 +124,11 @@ struct BenchmarkOptions {
             result.allocation_size = bounded("allocation_size", 4096, max_object_size);
             result.live_allocations = bounded("live_allocations", 1, 65536);
             result.memory_touch = value.value("memory_touch", result.memory_touch);
+            result.allocator = value.value("allocator", result.allocator);
+            if (result.allocator != "default" && result.allocator != "system" &&
+                result.allocator != "tcmalloc") {
+                throw std::invalid_argument("Allocator must be default, system, or tcmalloc");
+            }
             result.region_size = bounded("region_size", 64 * 1024 * 1024, 1024 * 1024 * 1024);
             result.latency_sample_every = bounded("latency_sample_every", 1024, 1048576);
             if (result.memory_touch != "none" && result.memory_touch != "pages") {
@@ -167,6 +173,9 @@ struct BenchmarkOptions {
                 result["allocation_size"] = allocation_size;
                 result["live_allocations"] = live_allocations;
                 result["memory_touch"] = memory_touch;
+                if (allocator != "default") {
+                    result["allocator"] = allocator;
+                }
             } else if (benchmark == "lock-contention") {
                 result["latency_sample_every"] = latency_sample_every;
             } else if (benchmark != "thread-create") {

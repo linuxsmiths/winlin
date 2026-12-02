@@ -543,10 +543,11 @@ with approximately 1.56% relative bucket width. Latency samples describe
 successful requests only; inspect errors and timeouts separately.
 
 Client and server environment metadata include the build-selected process
-`allocator`: Linux defaults to `tcmalloc_minimal`, with
-`-DWINLIN_USE_TCMALLOC=OFF` selecting `system`. Windows uses `system`.
-These configurations are not allocator-equivalent, so retain the metadata when
-comparing OS results. External overrides such as `LD_PRELOAD` are not detected,
+`allocator`: normal builds use `system` on both Linux and Windows. Older Linux
+builds defaulted to process-wide `tcmalloc_minimal`; that remains available through
+advanced manual CMake configuration. Retain the metadata when comparing results
+and rerun baselines when changing allocator profiles.
+External overrides such as `LD_PRELOAD` are not detected,
 and process allocator selection does not describe HTTP.sys kernel allocations.
 
 Important limitations:

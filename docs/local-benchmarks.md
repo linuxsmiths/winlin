@@ -28,6 +28,11 @@ winlin run --target linux.json --benchmark allocation \
   --allocation-size 4KiB --live-allocations 16 --memory-touch none \
   --server-workers 1 --duration 30 --repetitions 3
 
+# Both allocator choices are included in normal server builds.
+winlin run --target windows.json --benchmark allocation \
+  --allocator tcmalloc --allocation-size 64KiB --live-allocations 16 \
+  --duration 30 --repetitions 3 --output allocation-tcmalloc.json
+
 winlin run --target linux.json --benchmark page-fault \
   --region-size 64MiB --server-cpu 2 --repetitions 3
 ```
@@ -163,14 +168,65 @@ propagate to the coordinator and preserve earlier completed repetitions.
 size and then frees the entire batch. One operation is a complete allocation/free
 pair. `--memory-touch none` adds no application writes to block contents;
 `pages` writes at native page-size intervals and at the block's final byte.
-Page sizes are platform-dependent. The existing build allocator is reported in
-environment metadata: Linux's default tcmalloc versus Windows's runtime
-allocator is an allocator-plus-platform comparison, not OS overhead alone.
+Page sizes are platform-dependent. The API is `std::malloc`/`std::free`, not
+`new`/`delete`, unless explicit tcmalloc is selected as described below.
 The live allocation-size/count/worker product is capped at 1 GiB; allocator
 metadata and overhead are additional. Blocks and pointer storage are worker-owned.
 Clock/cancellation checks are amortized across repeated small batches (at most
 256 pairs and 64 KiB of requested allocation work between checks, unless one
 live batch itself exceeds those bounds).
+
+### Per-run allocation allocator
+
+`--allocator default|system|tcmalloc` is accepted only for `--benchmark allocation`
+and is also available in the local benchmark menu. Both choices are included in
+normal builds on Linux and Windows; no special build flags are needed.
+`default` uses the process allocator (`system` in normal builds). No restart is needed between supported
+selections. Explicit unavailable choices fail; they never fall back.
+
+Build the **server** normally (Windows or Linux):
+
+```powershell
+.\scripts\build.ps1 server
+ctest --test-dir build -C Release --output-on-failure
+```
+
+```sh
+./scripts/build.sh all
+ctest --test-dir build --output-on-failure
+```
+
+The CMake defaults enable the per-run backend and disable process-wide replacement.
+The first configure downloads hash-verified
+gperftools 2.19.3 source; its explicit API is linked statically, with global
+malloc/new replacement and Windows CRT patching disabled. No tcmalloc DLL or
+machine-wide allocator installation is needed. The ordinary process allocator
+remains `system`, including control traffic, C++ containers, and other workloads.
+
+In this build, `system` uses `std::malloc`/`std::free`; `tcmalloc` uses
+`tc_malloc`/`tc_free` for benchmark blocks only. Every block is released through
+its matching backend, including failure/cancellation cleanup. Backend selection
+happens before workers start; two function-pointer calls per pair are included
+in the measurement for all selections. Rerun baselines rather than treating
+these measurements as identical to older direct-call loops.
+
+`server_run.allocation_allocator` records the actual workload allocator
+(`system` or `tcmalloc_minimal`); `allocation_api` records the call pair.
+`server_run.environment.allocator` continues to mean the **process** allocator.
+Capabilities advertise `supported_allocation_allocators`. Explicit requests are
+retained in configuration and checked against the server's applied settings.
+Legacy reports without the workload field still use their build allocator.
+
+Advanced manual CMake builds can disable the backend with
+`-DWINLIN_ALLOCATION_TCMALLOC=OFF`, leaving `default`/`system`. To reproduce the
+older Linux process-wide tcmalloc configuration, additionally specify
+`-DWINLIN_USE_TCMALLOC=ON` and install `libgoogle-perftools-dev`; that configuration
+supports `default`/`tcmalloc` but rejects `system` because malloc is interposed.
+These are advanced alternatives, not the profile applied by the build scripts.
+When using manual CMake with an older cache, use a fresh build directory or
+explicitly select the desired CMake options. Process-wide replacement and the
+per-run backend cannot be enabled together. Allocator caches/reuse remain enabled,
+so sequential selections are not cold-start measurements.
 
 **Lock-contention:** 1–256 unpinned workers (default eight) compete for one shared
 `std::mutex`. Each operation locks it, increments one protected 64-bit counter,

@@ -40,9 +40,16 @@ def validate_report(report, object_bytes, mode, repetitions=3, duration=30):
         or native["warmup_seconds"] != 2
     ):
         raise ValueError("Unexpected affinity setting, worker count or warmup")
-    allocator = native["environment"].get("allocator")
+    allocator = native.get("allocation_allocator", native["environment"].get("allocator"))
     if not isinstance(allocator, str) or not allocator:
-        raise ValueError("Reported build allocator is unavailable")
+        raise ValueError("Reported workload allocator is unavailable")
+    requested = report["configuration"].get("allocator", "default")
+    if requested not in ("default", "system", "tcmalloc"):
+        raise ValueError("Unknown requested allocation allocator")
+    if requested != "default":
+        expected = "tcmalloc_minimal" if requested == "tcmalloc" else "system"
+        if allocator != expected:
+            raise ValueError("Requested allocation allocator was not applied")
     if (
         not isinstance(native["native_page_size_bytes"], int)
         or native["native_page_size_bytes"] <= 0
@@ -95,7 +102,7 @@ def value_label(value, metric):
     return f"{value:.0f}{suffix}"
 
 
-# Recompute every displayed mean from raw reports and reject mixed allocator builds per OS.
+# Recompute every displayed mean from raw reports and reject mixed workload allocators per OS.
 def render(root):
     plt = plot.plotting()
     from matplotlib.patches import Patch

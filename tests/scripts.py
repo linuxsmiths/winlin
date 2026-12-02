@@ -167,6 +167,13 @@ class Scripts(unittest.TestCase):
                 self.run_script("build.sh", *arguments, expected=2)
         self.assertEqual(len(self.calls("cmake")), before)
 
+    def test_default_build_supports_allocator_selection(self):
+        """Ordinary builds must reset legacy cache choices that prevent allocator selection."""
+        self.run_script("build.sh", "server")
+        configure = self.calls("cmake")[0]
+        self.assertIn("-DWINLIN_ALLOCATION_TCMALLOC=ON", configure)
+        self.assertIn("-DWINLIN_USE_TCMALLOC=OFF", configure)
+
     def test_configure_failure_stops_build(self):
         result = self.run_script("build.sh", "server", expected=23, WINLIN_TEST_CMAKE_EXIT="23")
         self.assertIn("FATAL:", result.stderr)
@@ -181,17 +188,10 @@ class Scripts(unittest.TestCase):
         self.assertFalse(self.calls("apt-get"))
         self.assertFalse(self.calls("sudo"))
 
-    def test_prep_requires_tcmalloc_for_default_builds(self):
-        """Check and install the allocator dependency without changing the real host."""
-        result = self.run_script(
-            "prep.sh", "--check", expected=1, WINLIN_TEST_MISSING="libgoogle-perftools-dev",
-        )
-        self.assertIn("libgoogle-perftools-dev", result.stderr)
+    def test_prep_does_not_require_process_tcmalloc(self):
+        """The build fetches its own isolated allocator rather than a process replacement."""
+        self.run_script("prep.sh", "--check", WINLIN_TEST_MISSING="libgoogle-perftools-dev")
         self.assertFalse(self.calls("apt-get"))
-        self.run_script("prep.sh", WINLIN_TEST_MISSING="libgoogle-perftools-dev")
-        self.assertEqual(self.calls("apt-get"), [
-            ["update"], ["install", "-y", "--no-install-recommends", "libgoogle-perftools-dev"],
-        ])
 
     def test_prep_installs_only_missing_packages_and_is_idempotent(self):
         environment = {"WINLIN_TEST_MISSING": "nlohmann-json3-dev"}

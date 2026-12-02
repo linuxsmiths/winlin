@@ -51,6 +51,16 @@ class AllocationTrialTests(unittest.TestCase):
     def test_allocator_identity_retained(self):
         self.assertEqual(validate_report(self.report(), 4096, "none"), "system")
 
+    # A per-run explicit allocator must not be mislabeled as the surrounding process allocator.
+    def test_selected_allocator_identity(self):
+        report = self.report()
+        report["configuration"]["allocator"] = "tcmalloc"
+        report["server_run"]["allocation_allocator"] = "tcmalloc_minimal"
+        self.assertEqual(validate_report(report, 4096, "none"), "tcmalloc_minimal")
+        report["server_run"]["allocation_allocator"] = "system"
+        with self.assertRaisesRegex(ValueError, "was not applied"):
+            validate_report(report, 4096, "none")
+
     # Touching and non-touching reports cannot be mixed when constructing chart rows.
     def test_wrong_touch_mode_rejected(self):
         with self.assertRaisesRegex(ValueError, "memory_touch"):

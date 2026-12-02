@@ -6,6 +6,10 @@
 
 #include <iostream>
 
+#ifdef WINLIN_ALLOCATION_TCMALLOC
+#include <gperftools/malloc_extension_c.h>
+#endif
+
 namespace {
 using namespace winlin;
 
@@ -69,6 +73,59 @@ void test_workloads() {
     }
 }
 
+// Exercise real per-run backends and prove that optional tcmalloc does not replace malloc.
+void test_allocation_selection() {
+    const auto choices = allocation_allocators();
+    for (const auto& requested : {"system", "tcmalloc"}) {
+        const bool available =
+            std::find(choices.begin(), choices.end(), requested) != choices.end();
+        if (!available) {
+            try {
+                allocation_backend(requested);
+                require(false, "An unavailable allocator must not silently fall back");
+            } catch (const std::invalid_argument&) {
+            }
+            continue;
+        }
+        auto options = BenchmarkOptions::parse({{"benchmark", "allocation"},
+                                                {"allocator", requested},
+                                                {"allocation_size", 65536},
+                                                {"live_allocations", 16},
+                                                {"duration", 0.01},
+                                                {"repetitions", 1}});
+        require(options.json().at("allocator") == requested,
+                "Explicit allocation selection must survive configuration round trips");
+        LocalBenchmark benchmark(options, native_operations());
+        const auto description = benchmark.describe();
+        require(description.at("allocation_allocator") ==
+                        (std::string_view(requested) == "system" ? "system" : "tcmalloc_minimal") &&
+                    description.at("environment").at("allocator") == WINLIN_ALLOCATOR,
+                "Workload allocator and process allocator must be reported separately");
+        const auto sample = finish(benchmark);
+        require(sample.at("status") == "completed", sample.dump().c_str());
+        require(sample.at("results").at(0).at("operations").get<std::uint64_t>() % 16 == 0,
+                "Selected allocator must complete whole live-allocation batches");
+    }
+
+#ifdef WINLIN_ALLOCATION_TCMALLOC
+    const auto system = allocation_backend("system");
+    const auto tcmalloc = allocation_backend("tcmalloc");
+    auto* system_block = system.allocate(65536);
+    auto* tcmalloc_block = tcmalloc.allocate(65536);
+    auto* ordinary_block = std::malloc(65536);
+    const bool allocated = system_block && tcmalloc_block && ordinary_block;
+    const bool distinct = allocated &&
+                          MallocExtension_GetOwnership(tcmalloc_block) == MallocExtension_kOwned &&
+                          MallocExtension_GetOwnership(system_block) == MallocExtension_kNotOwned &&
+                          MallocExtension_GetOwnership(ordinary_block) == MallocExtension_kNotOwned;
+    system.release(system_block);
+    tcmalloc.release(tcmalloc_block);
+    std::free(ordinary_block);
+    require(allocated && distinct,
+            "Optional tcmalloc must own only its explicit allocations, never system malloc");
+#endif
+}
+
 // Invalid settings and worker failures must surface and unblock all participants, not hang.
 void test_failures() {
     for (const auto& value :
@@ -96,6 +153,8 @@ void test_failures() {
                {"allocation_size", 67108864},
                {"live_allocations", 65536}},
           Json{{"benchmark", "syscall"}, {"server_cpu", -1}},
+          Json{{"benchmark", "allocation"}, {"allocator", "unknown"}},
+          Json{{"benchmark", "syscall"}, {"allocator", "system"}},
           Json{{"benchmark", "allocation"}, {"memory_touch", "unknown"}}}) {
         try {
             BenchmarkOptions::parse(value);
@@ -651,6 +710,7 @@ void test_page_faults() {
 int main() {
     try {
         test_workloads();
+        test_allocation_selection();
         test_failures();
         test_context_switch_ring();
         test_thread_creation();

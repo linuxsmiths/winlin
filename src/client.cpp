@@ -1222,8 +1222,8 @@ BenchmarkOptions local_configuration(const Args& args) {
     const auto benchmark = args.get("--benchmark");
     if (benchmark == "allocation") {
         args.allow({"--benchmark", "--target", "--duration", "--repetitions", "--output",
-                    "--allocation-size", "--live-allocations", "--memory-touch",
-                    "--server-workers"});
+                    "--allocation-size", "--live-allocations", "--memory-touch", "--server-workers",
+                    "--allocator"});
     } else if (benchmark == "syscall") {
         args.allow({"--benchmark", "--target", "--duration", "--repetitions", "--output",
                     "--server-cpu", "--operation"});
@@ -1271,6 +1271,7 @@ BenchmarkOptions local_configuration(const Args& args) {
         settings["allocation_size"] = object_size(args.get("--allocation-size", "4KiB"));
         settings["live_allocations"] = number(args.get("--live-allocations", "1"), 65536);
         settings["memory_touch"] = args.get("--memory-touch", "none");
+        settings["allocator"] = args.get("--allocator", "default");
     } else {
         if (args.contains("--server-cpu")) {
             settings["server_cpu"] = number(args.require("--server-cpu"), 65535);
@@ -1318,6 +1319,15 @@ int run_local(Target target, const BenchmarkOptions& options,
         if (std::find(supported.begin(), supported.end(), options.benchmark) == supported.end()) {
             throw std::runtime_error("Server does not advertise benchmark: " + options.benchmark);
         }
+        if (options.benchmark == "allocation" && options.allocator != "default") {
+            const auto allocators =
+                capabilities.value("supported_allocation_allocators", std::vector<std::string>{});
+            if (std::find(allocators.begin(), allocators.end(), options.allocator) ==
+                allocators.end()) {
+                throw std::runtime_error("Server does not advertise allocation allocator: " +
+                                         options.allocator);
+            }
+        }
         if (output) {
             if (!output->parent_path().empty()) {
                 fs::create_directories(output->parent_path());
@@ -1347,6 +1357,12 @@ int run_local(Target target, const BenchmarkOptions& options,
         if (started.at("transport") != "server-local") {
             throw std::runtime_error("Server did not start a local workload");
         }
+        if (options.benchmark == "allocation" && options.allocator != "default") {
+            const auto expected = options.allocator == "tcmalloc" ? "tcmalloc_minimal" : "system";
+            if (started.value("allocation_allocator", std::string{}) != expected) {
+                throw std::runtime_error("Server did not apply the requested allocation allocator");
+            }
+        }
         report["server_run"] = started;
         check_interruption();
         std::cout << "Server-local " << options.benchmark
@@ -1368,6 +1384,10 @@ int run_local(Target target, const BenchmarkOptions& options,
                 << " | live blocks/worker=" << options.live_allocations
                 << " | touch=" << options.memory_touch << " | workers=" << options.workers
                 << " | allocator="
+                << started.value("allocation_allocator",
+                                 started.value("environment", Json::object())
+                                     .value("allocator", "unreported"))
+                << " | process allocator="
                 << started.value("environment", Json::object()).value("allocator", "unreported")
                 << '\n';
         } else if (started.value("server_cpu", Json(nullptr)).is_number()) {
@@ -2052,6 +2072,8 @@ void interactive(std::string_view executable) {
                     settings["live_allocations"] =
                         number(prompt("Live allocations per worker", "1"), 65536);
                     settings["memory_touch"] = prompt("Memory touch: none / pages", "none");
+                    settings["allocator"] =
+                        prompt("Allocator: default / system / tcmalloc", "default");
                     settings["workers"] = number(prompt("Server workers", "1"), 256);
                 } else if (benchmark == "lock-contention") {
                     settings["workers"] = number(prompt("Server workers", "8"), 256);
@@ -2099,6 +2121,7 @@ void interactive(std::string_view executable) {
                     std::cout << " --allocation-size " << options.allocation_size
                               << " --live-allocations " << options.live_allocations
                               << " --memory-touch " << shell_argument(options.memory_touch)
+                              << " --allocator " << shell_argument(options.allocator)
                               << " --server-workers " << options.workers;
                 } else if (benchmark == "lock-contention") {
                     std::cout << " --server-workers " << options.workers
@@ -2179,6 +2202,7 @@ int main(int argc, char** argv) {
                    "           syscall: [--operation minimal-query]\n"
                    "           allocation: [--allocation-size 4KiB] [--live-allocations 1]\n"
                    "                       [--memory-touch none|pages] [--server-workers 1]\n"
+                   "                       [--allocator default|system|tcmalloc]\n"
                    "winlin run --target FILE --benchmark page-fault [--region-size 64MiB]\n"
                    "           [--server-cpu N] [--repetitions 3] [--output FILE]\n"
                    "           One fresh region per repetition; first touch only, no --duration.\n"

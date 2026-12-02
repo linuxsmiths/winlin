@@ -18,6 +18,8 @@ Build Release binaries and their available tests. Default: all, 2 build jobs.
 Run scripts/prep.sh first on Ubuntu. No root privileges are needed to build.
 Relative --build-dir paths are resolved from the caller's working directory.
 The default build directory is the repository's build/ directory.
+Normal builds support per-run system/tcmalloc allocation selection.
+The process uses its system allocator; first configure fetches pinned gperftools source.
 EOF
 }
 
@@ -75,12 +77,14 @@ if ! command -v cmake >/dev/null 2>&1; then
     exit 1
 fi
 
-# Configure component switches each time; a reused build directory must not retain an old selection.
+# Apply the standard profile even when an older cache enabled process-wide tcmalloc.
 cmake -S "$repo_root" -B "$build_dir" \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_TESTING=ON \
     "-DWINLIN_BUILD_CLIENT=$client" \
-    "-DWINLIN_BUILD_SERVER=$server"
+    "-DWINLIN_BUILD_SERVER=$server" \
+    -DWINLIN_ALLOCATION_TCMALLOC=ON \
+    -DWINLIN_USE_TCMALLOC=OFF
 cmake --build "$build_dir" --parallel "$jobs"
 
 if [[ "$client" == ON ]]; then

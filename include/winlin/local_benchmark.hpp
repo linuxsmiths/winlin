@@ -1,6 +1,7 @@
 #pragma once
 
 #include "winlin/benchmark.hpp"
+#include "winlin/allocation.hpp"
 #include "winlin/cpu.hpp"
 
 #include <cstdlib>
@@ -42,6 +43,7 @@ struct LocalOperations {
 class LocalBenchmark final : public BenchmarkInstance {
     BenchmarkOptions options_;
     LocalOperations native_;
+    AllocationBackend allocation_;
     unsigned cpu_{};
     unsigned peer_cpu_{};
     std::atomic<bool> stop_{};
@@ -260,7 +262,7 @@ class LocalBenchmark final : public BenchmarkInstance {
                                     for (std::size_t batch = 0; batch < allocation_batches;
                                          ++batch) {
                                         for (auto& block : blocks) {
-                                            block = std::malloc(options_.allocation_size);
+                                            block = allocation_.allocate(options_.allocation_size);
                                             if (!block) {
                                                 throw std::runtime_error("Allocation failed");
                                             }
@@ -276,7 +278,7 @@ class LocalBenchmark final : public BenchmarkInstance {
                                             }
                                         }
                                         for (auto& block : blocks) {
-                                            std::free(block);
+                                            allocation_.release(block);
                                             block = nullptr;
                                             ++completed;
                                         }
@@ -294,7 +296,7 @@ class LocalBenchmark final : public BenchmarkInstance {
                     release.wait();
                     // Free partial batches only after sampling; failed pairs are not counted.
                     for (auto* block : blocks) {
-                        std::free(block);
+                        allocation_.release(block);
                     }
                     if (region) {
                         try {
@@ -497,6 +499,9 @@ public:
         if (!native_.page_size) {
             throw std::invalid_argument("Native page size is unavailable");
         }
+        if (options_.benchmark == "allocation") {
+            allocation_ = allocation_backend(options_.allocator);
+        }
         if (options_.benchmark != "allocation" && options_.benchmark != "thread-create" &&
             options_.benchmark != "lock-contention") {
             cpu_ = native_.resolve_cpu(options_.server_cpu);
@@ -569,6 +574,10 @@ public:
             {"native_syscall",
              options_.benchmark == "syscall" ? Json(native_.syscall_name) : Json(nullptr)},
             {"environment", native_.environment},
+            {"allocation_allocator",
+             options_.benchmark == "allocation" ? Json(allocation_.name) : Json(nullptr)},
+            {"allocation_api",
+             options_.benchmark == "allocation" ? Json(allocation_.api) : Json(nullptr)},
             {"warmup_seconds", options_.benchmark == "page-fault" ? Json(nullptr) : Json(2)},
             {"warmup_regions", options_.benchmark == "page-fault" ? Json(1) : Json(nullptr)},
             {"execution_threads", is_handoff() ? options_.threads : options_.workers},
@@ -590,7 +599,8 @@ public:
               "unavailable.",
               "Workers are recreated outside sampling for each stage; allocator thread caches may "
               "be cold.",
-              "Allocation measures the reported build allocator, not OS overhead alone.",
+              "Allocation uses the reported workload allocator, not necessarily the process "
+              "allocator; two function-pointer calls per pair are included.",
               "Thread creation uses one unpinned creator and one child at a time; runtime "
               "stack/TLS caching remains enabled.",
               "Thread startup and lifecycle timing include timestamp overhead; throughput and CPU "

@@ -117,9 +117,11 @@ kernel-only effect. For example, HTTP.sys can perform work outside the server
 process, and Windows and Linux do not receive identical application-level send
 submissions.
 
-Linux builds default to `tcmalloc_minimal`; Windows uses its system runtime
-allocator. The allocator must be reported, and allocator-sensitive results must
-not be presented as a pure OS comparison.
+Normal builds use the system process allocator on both platforms. Older Linux
+builds defaulted to process-wide `tcmalloc_minimal`; rerun baselines when changing
+that profile. Allocation/free tests can select an independent workload allocator.
+Both process and workload allocator identities must be retained, and
+allocator-sensitive results must not be presented as a pure OS comparison.
 
 ### 3.2. Remove storage to study request processing
 

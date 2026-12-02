@@ -48,10 +48,25 @@ cmake --build build --config Release --parallel 2
 ```
 
 Windows uses its native process allocator (`allocator: system` in environment
-metadata). Winlin's `WINLIN_USE_TCMALLOC` option is currently Linux-only and
-defaults to OFF on Windows. Upstream gperftools supports Windows
-`tcmalloc_minimal`, but Winlin does not yet integrate it. The Linux default-on
-allocator option does not change HTTP.sys/Schannel.
+metadata). **Normal builds include allocation/free-only tcmalloc selection**:
+
+```powershell
+.\scripts\build.ps1 server
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Run `build\Release\winlin-server.exe` using the ordinary server setup.
+The Linux client's allocation benchmark can then select `--allocator system`
+or `--allocator tcmalloc` per run, including through its menu. See
+[per-run allocator selection](local-benchmarks.md#per-run-allocation-allocator)
+for complete commands and measurement scope.
+
+The build fetches pinned, hash-verified gperftools source and compiles
+its explicit API without CRT patching or process-wide malloc/new replacement.
+It requires no additional DLL installation and does not change HTTP.sys/Schannel
+or the allocator used by other benchmarks. The actual workload allocator is
+reported separately from the process allocator. `WINLIN_USE_TCMALLOC` remains
+the Linux-only **process-wide** option, defaulting to OFF on Windows.
 
 ## Configure control and workload endpoints
 

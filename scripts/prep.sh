@@ -49,7 +49,6 @@ packages=(
     ca-certificates
     cmake
     kmod
-    libgoogle-perftools-dev
     libssl-dev
     nlohmann-json3-dev
     openssl

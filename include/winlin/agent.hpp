@@ -1,6 +1,7 @@
 #pragma once
 
 #include "winlin/benchmark.hpp"
+#include "winlin/allocation.hpp"
 
 #include <atomic>
 #include <cstring>
@@ -259,6 +260,7 @@ public:
                       "thread-create", "lock-contention", "cross-core-handoff"}},
                     {"supported_syscall_operations", {"minimal-query"}},
                     {"supported_memory_touch_modes", {"none", "pages"}},
+                    {"supported_allocation_allocators", allocation_allocators()},
                     {"supported_backends", config.supported_backends},
                     {"supported_transports", {"http", "https"}},
                     {"supported_tls_modes", config.benchmark_tls_modes},

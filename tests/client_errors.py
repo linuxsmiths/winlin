@@ -57,7 +57,8 @@ class LocalControllerHandler(BaseHTTPRequestHandler):
         if self.path == "/v1/capabilities":
             self.respond({"supported_benchmarks": ["context-switch", "syscall", "allocation",
                                                    "page-fault", "thread-create", "lock-contention",
-                                                   "cross-core-handoff"]})
+                                                   "cross-core-handoff"],
+                          "supported_allocation_allocators": self.server.allocators})
         else:
             self.server.poll_seen.set()
             self.respond(self.snapshot())
@@ -115,6 +116,9 @@ class LocalControllerHandler(BaseHTTPRequestHandler):
                 "server_cpu": settings.get("server_cpu", 0),
                 "execution_threads": settings.get("threads", settings["workers"]),
                 "peer_cpu": settings.get("peer_cpu"),
+                "environment": {"allocator": "system"},
+                "allocation_allocator": self.server.allocator_override or (
+                    "tcmalloc_minimal" if settings.get("allocator") == "tcmalloc" else "system"),
             })
         else:
             self.server.stops += 1
@@ -197,6 +201,8 @@ with tempfile.TemporaryDirectory(prefix="winlin-local-client-") as temporary:
     directory = Path(temporary)
     server = ThreadingHTTPServer(("127.0.0.1", 0), LocalControllerHandler)
     server.settings, server.stops, server.fail_run = [], 0, False
+    server.allocators = ["default", "system", "tcmalloc"]
+    server.allocator_override = None
     server.running = False
     server.long_run = server.oversized_response = False
     server.poll_seen = threading.Event()
@@ -213,7 +219,8 @@ with tempfile.TemporaryDirectory(prefix="winlin-local-client-") as temporary:
             ("context-switch", ["--server-cpu", "2", "--threads", "32"]),
             ("syscall", ["--operation", "minimal-query"]),
             ("allocation", ["--allocation-size", "512B", "--live-allocations", "4",
-                            "--memory-touch", "pages", "--server-workers", "2"]),
+                            "--memory-touch", "pages", "--server-workers", "2",
+                            "--allocator", "tcmalloc"]),
         ):
             output = directory / f"{benchmark}.json"
             result = subprocess.run(
@@ -226,6 +233,8 @@ with tempfile.TemporaryDirectory(prefix="winlin-local-client-") as temporary:
             if benchmark == "context-switch":
                 assert "mean lap(ns)" in result.stdout and "654321.00" in result.stdout
                 assert "execution threads=32" in result.stdout
+            if benchmark == "allocation":
+                assert "allocator=tcmalloc_minimal | process allocator=system" in result.stdout
             report = json.loads(output.read_text())
             assert report["status"] == "completed" and len(report["results"]) == 1
             assert "ab" * 32 not in output.read_text()
@@ -233,6 +242,7 @@ with tempfile.TemporaryDirectory(prefix="winlin-local-client-") as temporary:
         assert server.settings[0]["server_cpu"] == 2
         assert server.settings[0]["threads"] == 32
         assert server.settings[2]["allocation_size"] == 512
+        assert server.settings[2]["allocator"] == "tcmalloc"
         assert server.stops == 3
         server.fail_run = True
         output = directory / "failed-local.json"
@@ -456,6 +466,33 @@ with tempfile.TemporaryDirectory(prefix="winlin-local-client-") as temporary:
                  *parameters], capture_output=True, text=True, timeout=15,
             )
             assert result.returncode == 1, result.stdout + result.stderr
+        # Reject unavailable choices before leasing, and reject a server's silent substitution.
+        allocation_command = [
+            client, "run", "--target", str(target), "--benchmark", "allocation",
+            "--allocator", "tcmalloc", "--duration", "0.02", "--repetitions", "1",
+        ]
+        server.allocators = ["default", "system"]
+        starts_before, stops_before = len(server.settings), server.stops
+        result = subprocess.run(allocation_command, capture_output=True, text=True, timeout=15)
+        assert result.returncode == 1 and "does not advertise allocation allocator" in result.stderr
+        assert len(server.settings) == starts_before and server.stops == stops_before
+        server.allocators.append("tcmalloc")
+        server.allocator_override = "system"
+        result = subprocess.run(allocation_command, capture_output=True, text=True, timeout=15)
+        assert result.returncode == 1 and "did not apply the requested allocation allocator" in result.stderr
+        assert server.stops == stops_before + 1
+        server.allocator_override = None
+        result = subprocess.run(
+            [client], input="4\nallocation\n1\n64KiB\n16\nnone\ntcmalloc\n1\n0.02\n1\nno\n0\n",
+            capture_output=True, text=True, timeout=15,
+            env=dict(os.environ, XDG_STATE_HOME=str(state.parent)),
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        displayed = re.search(r"Noninteractive command:\n([^\n]+)", result.stdout)
+        assert displayed and "--allocator 'tcmalloc'" in displayed.group(1), result.stdout
+        replay = subprocess.run(shlex.split(displayed.group(1)),
+                                capture_output=True, text=True, timeout=15)
+        assert replay.returncode == 0, replay.stdout + replay.stderr
         # Both polling and stop return histories above 64 KiB, including the supported maximum.
         server.long_run = True
         for repetitions in (100, 1000):
