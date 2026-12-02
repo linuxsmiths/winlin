@@ -9,6 +9,11 @@ function(winlin_add_allocation_tcmalloc)
   set(gperftools_enable_libunwind OFF)
   set(gperftools_enable_aw_backtrace OFF)
   set(gperftools_enable_stacktrace_via_backtrace OFF)
+  # Independent glibc and tcmalloc heaps cannot coordinate the process-wide break.
+  # Shadow even an older cached probe result so startup and fallback use mmap only.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(HAVE_SBRK 0)
+  endif()
   FetchContent_Declare(winlin_tcmalloc
     URL https://codeload.github.com/gperftools/gperftools/tar.gz/f21715726a385adba7ce3a9db2df6e18b5b6bc5c
     URL_HASH SHA256=609bc5bc5d5f82858aec684bda441ef779bca594aa0fbac738e5d555e2e644af

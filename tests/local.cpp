@@ -10,6 +10,20 @@
 #include <gperftools/malloc_extension_c.h>
 #endif
 
+#if defined(WINLIN_ALLOCATION_TCMALLOC) && defined(__linux__)
+namespace {
+std::atomic<std::uint64_t> allocation_sbrk_calls{};
+}
+
+extern "C" void* __real_sbrk(std::intptr_t increment);
+
+// Count startup and fallback calls without changing behavior or intercepting libc internals.
+extern "C" void* __wrap_sbrk(std::intptr_t increment) {
+    ++allocation_sbrk_calls;
+    return __real_sbrk(increment);
+}
+#endif
+
 namespace {
 using namespace winlin;
 
@@ -73,6 +87,16 @@ void test_workloads() {
     }
 }
 
+#ifdef WINLIN_ALLOCATION_TCMALLOC
+// Inspect the pinned allocator's live cache count without creating a cache on this thread.
+std::size_t allocation_thread_cache_count() {
+    std::size_t count{};
+    require(MallocExtension_GetNumericProperty("tcmalloc.impl.thread_cache_count", &count),
+            "The allocator's thread-cache count must be available");
+    return count;
+}
+#endif
+
 // Exercise real per-run backends and prove that optional tcmalloc does not replace malloc.
 void test_allocation_selection() {
     const auto choices = allocation_allocators();
@@ -95,6 +119,9 @@ void test_allocation_selection() {
                                                 {"repetitions", 1}});
         require(options.json().at("allocator") == requested,
                 "Explicit allocation selection must survive configuration round trips");
+#ifdef WINLIN_ALLOCATION_TCMALLOC
+        const auto initial_caches = allocation_thread_cache_count();
+#endif
         LocalBenchmark benchmark(options, native_operations());
         const auto description = benchmark.describe();
         require(description.at("allocation_allocator") ==
@@ -105,6 +132,10 @@ void test_allocation_selection() {
         require(sample.at("status") == "completed", sample.dump().c_str());
         require(sample.at("results").at(0).at("operations").get<std::uint64_t>() % 16 == 0,
                 "Selected allocator must complete whole live-allocation batches");
+#ifdef WINLIN_ALLOCATION_TCMALLOC
+        require(allocation_thread_cache_count() == initial_caches,
+                "Warmup and measured workers must not retain allocator thread caches");
+#endif
     }
 
 #ifdef WINLIN_ALLOCATION_TCMALLOC
@@ -124,7 +155,57 @@ void test_allocation_selection() {
     require(allocated && distinct,
             "Optional tcmalloc must own only its explicit allocations, never system malloc");
 #endif
+
+#if defined(WINLIN_ALLOCATION_TCMALLOC) && defined(__linux__)
+    require(allocation_sbrk_calls == 0,
+            "Isolated tcmalloc must never use sbrk, including during startup");
+#endif
 }
+
+#ifdef WINLIN_ALLOCATION_TCMALLOC
+// Verify explicit cache cleanup before worker exit so native TLS destructors cannot mask a no-op.
+void test_allocation_thread_cache_cleanup() {
+    const auto system = allocation_backend("system");
+    const auto tcmalloc = allocation_backend("tcmalloc");
+    require(!system.release_thread_cache && tcmalloc.release_thread_cache,
+            "Only the isolated tcmalloc backend should request explicit cache cleanup");
+    const auto initial_caches = allocation_thread_cache_count();
+    for (unsigned iteration = 0; iteration < 3; ++iteration) {
+        std::latch cleaned(1), allow_exit(1);
+        std::exception_ptr failure;
+        std::size_t active_caches{};
+        std::jthread worker([&] {
+            try {
+                auto* block = tcmalloc.allocate(256);
+                require(block != nullptr, "The cache cleanup test needs a real allocation");
+                tcmalloc.release(block);
+                active_caches = allocation_thread_cache_count();
+                tcmalloc.release_thread_cache();
+            } catch (...) {
+                failure = std::current_exception();
+            }
+            cleaned.count_down();
+            allow_exit.wait();
+        });
+        cleaned.wait();
+        // Release the worker before propagating a failed observation, avoiding a blocked join.
+        std::size_t remaining_caches{};
+        try {
+            remaining_caches = allocation_thread_cache_count();
+        } catch (...) {
+            allow_exit.count_down();
+            throw;
+        }
+        allow_exit.count_down();
+        worker.join();
+        if (failure) {
+            std::rethrow_exception(failure);
+        }
+        require(active_caches == initial_caches + 1 && remaining_caches == initial_caches,
+                "Explicit cleanup must unregister the live worker's cache before thread exit");
+    }
+}
+#endif
 
 // Invalid settings and worker failures must surface and unblock all participants, not hang.
 void test_failures() {
@@ -711,6 +792,9 @@ int main() {
     try {
         test_workloads();
         test_allocation_selection();
+#ifdef WINLIN_ALLOCATION_TCMALLOC
+        test_allocation_thread_cache_cleanup();
+#endif
         test_failures();
         test_context_switch_ring();
         test_thread_creation();

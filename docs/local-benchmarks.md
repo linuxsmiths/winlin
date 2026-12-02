@@ -203,6 +203,14 @@ malloc/new replacement and Windows CRT patching disabled. No tcmalloc DLL or
 machine-wide allocator installation is needed. The ordinary process allocator
 remains `system`, including control traffic, C++ containers, and other workloads.
 
+On Linux, this isolated backend uses `mmap` for backing memory, with `sbrk`
+disabled from startup so it cannot race with glibc over the process-wide break.
+It still caches and reuses allocations; there is not a mapping call per block.
+Each worker explicitly releases its tcmalloc thread cache after block cleanup and
+final sampling, including on failure or cancellation. This also handles static
+MinGW executables whose allocator DLL thread-exit callback does not run.
+Rerun older isolated-Linux baselines after rebuilding with this isolation fix.
+
 In this build, `system` uses `std::malloc`/`std::free`; `tcmalloc` uses
 `tc_malloc`/`tc_free` for benchmark blocks only. Every block is released through
 its matching backend, including failure/cancellation cleanup. Backend selection

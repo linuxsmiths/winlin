@@ -298,6 +298,12 @@ class LocalBenchmark final : public BenchmarkInstance {
                     for (auto* block : blocks) {
                         allocation_.release(block);
                     }
+                    // Static MinGW builds lack the allocator's DLL thread-exit callback.
+                    // Flush and unregister its cache after all blocks and sampling, including
+                    // failed or cancelled stages; other platforms can safely clear it too.
+                    if (allocation_.release_thread_cache) {
+                        allocation_.release_thread_cache();
+                    }
                     if (region) {
                         try {
                             native_.release_region(region, options_.region_size);
