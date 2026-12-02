@@ -10,20 +10,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows-common.ps1')
+. (Join-Path $PSScriptRoot 'windows-server-setup.ps1')
 Assert-WinlinWindows
-Assert-WinlinAdministrator
-$ip = [Net.IPAddress]::Parse($BindAddress)
-if ($ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or $BindAddress -eq '0.0.0.0') {
-    throw 'Use a specific IPv4 address, not a wildcard, for this HTTP.sys binding.'
-}
-$BindAddress = $ip.ToString()
-if ($BindAddress -eq '0.0.0.0') { throw 'Use a specific IPv4 address, not a wildcard.' }
+$BindAddress = ConvertTo-WinlinServerAddress -Address $BindAddress
 if ($Port -eq $HttpPort -or $Port -eq $HttpsPort -or $HttpPort -eq $HttpsPort) {
     throw 'Control, HTTP and HTTPS workload ports must be distinct.'
 }
-$state = [IO.Path]::GetFullPath($StateDirectory)
-Initialize-WinlinPrivateDirectory -Path $state
-$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$state = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StateDirectory)
+$sddl = "D:(A;;GX;;;$(Get-WinlinUserSid))"
+$httpConfiguration = @(Invoke-WinlinNative -File netsh.exe -Arguments @('http', 'dump'))
 $url = "http://${BindAddress}:$Port/"
 $createdCertificate = $false
 $httpUrl = "http://${BindAddress}:$HttpPort/"
@@ -53,6 +48,8 @@ try {
             }
         }
         else {
+            Assert-WinlinAdministrator
+            Initialize-WinlinPrivateDirectory -Path $state
             $password = ConvertTo-SecureString 'winlin-public-benchmark' -AsPlainText -Force
             $certificate = Import-PfxCertificate -FilePath (Join-Path $fixtures 'server.pfx') `
                 -CertStoreLocation 'Cert:\LocalMachine\My' -Password $password
@@ -62,14 +59,44 @@ try {
     }
     $thumbprint = $certificate.Thumbprint
     $bindingEndpoint = "${BindAddress}:$HttpsPort"
-    # Add, never update: a conflict must fail without overwriting an existing endpoint.
-    Invoke-WinlinNative -File netsh.exe -Arguments @('http', 'add', 'sslcert', "ipport=$bindingEndpoint",
-        "certhash=$thumbprint", 'certstorename=MY', 'appid={49071664-1d0a-4a82-bbb2-72878abc7ca2}',
-        'disablehttp2=enable', 'disablequic=enable', 'disablelegacytls=enable', 'disabletls12=enable') | Out-Host
-    $createdBindings += $bindingEndpoint
+    # Reuse only an identical binding. Never change another application's certificate or TLS policy.
+    $binding = Get-WinlinHttpEntry -Configuration $httpConfiguration -Kind sslcert -Key ipport -Value $bindingEndpoint
+    $expectedBinding = @{
+        certhash = $thumbprint; certstorename = 'MY'; appid = '{49071664-1d0a-4a82-bbb2-72878abc7ca2}'
+        disablehttp2 = 'enable'; disablequic = 'enable'; disablelegacytls = 'enable'; disabletls12 = 'enable'
+    }
+    if ($null -ne $binding) {
+        foreach ($key in $expectedBinding.Keys) {
+            if ($binding[$key] -ne $expectedBinding[$key]) {
+                throw "Existing TLS binding $bindingEndpoint has a different $key; resolve it manually."
+            }
+        }
+        foreach ($key in @('disabletls13', 'clientcertnegotiation', 'dsmapperusage', 'reject')) {
+            if ($binding[$key] -eq 'enable') {
+                throw "Existing TLS binding $bindingEndpoint enables $key; resolve it manually."
+            }
+        }
+    }
+    else {
+        Assert-WinlinAdministrator
+        Initialize-WinlinPrivateDirectory -Path $state
+        Invoke-WinlinNative -File netsh.exe -Arguments @('http', 'add', 'sslcert', "ipport=$bindingEndpoint",
+            "certhash=$thumbprint", 'certstorename=MY', 'appid={49071664-1d0a-4a82-bbb2-72878abc7ca2}',
+            'disablehttp2=enable', 'disablequic=enable', 'disablelegacytls=enable', 'disabletls12=enable') | Out-Host
+        $createdBindings += $bindingEndpoint
+    }
     foreach ($reservation in @($url, $httpUrl, $httpsUrl)) {
+        $existing = Get-WinlinHttpEntry -Configuration $httpConfiguration -Kind urlacl -Key url -Value $reservation
+        if ($null -ne $existing) {
+            if ($existing['sddl'] -ne $sddl) {
+                throw "URL reservation $reservation does not grant exclusive listen access to this account; resolve it manually."
+            }
+            continue
+        }
+        Assert-WinlinAdministrator
+        Initialize-WinlinPrivateDirectory -Path $state
         Invoke-WinlinNative -File netsh.exe -Arguments @('http', 'add', 'urlacl', "url=$reservation",
-            "user=$user", 'listen=yes', 'delegate=no') | Out-Host
+            "sddl=$sddl") | Out-Host
         $createdUrls += $reservation
     }
     $sha = [Security.Cryptography.SHA256]::Create()

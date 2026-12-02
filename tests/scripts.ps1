@@ -99,6 +99,20 @@ try {
 # Permit portable argument/exit tests; no native Windows resources are accessed.
 function Assert-WinlinWindows {}
 '@
+    Set-Content -LiteralPath (Join-Path $fixture 'windows-server-setup.ps1') -Value @'
+# Leave native provisioning to its isolated regression tests.
+function ConvertTo-WinlinServerAddress {
+    param($Address)
+    return $Address
+}
+function Initialize-WinlinServerNetwork {
+    param($BindAddress, $Ports, $ClientIP)
+    if ($ClientIP -eq 'FAIL_SETUP') { throw 'fixture provisioning failure' }
+}
+'@
+    Set-Content -LiteralPath (Join-Path $fixture 'setup-server.ps1') -Value @'
+param($BindAddress, $Port, $HttpPort, $HttpsPort, $StateDirectory, $CertificateThumbprint)
+'@
     $fakeServer = Join-Path $fixture 'fake server.ps1'
     Set-Content -LiteralPath $fakeServer -Value @'
 [Console]::Out.WriteLine((ConvertTo-Json -InputObject @($args) -Compress))
@@ -153,6 +167,13 @@ exit 0
     if ($result.ExitCode -ne 23 -or ($result.Output -join "`n") -notmatch 'FATAL:') {
         throw "Launcher lost application failure: $($result.Output)"
     }
+    $result = Invoke-LauncherFixture -Arguments @(
+        '-ServerExe', $fakeServer, '-ClientIP', 'FAIL_SETUP'
+    )
+    if ($result.ExitCode -ne 1 -or ($result.Output -join "`n") -notmatch 'fixture provisioning failure' -or
+        ($result.Output -join "`n") -match 'fixture diagnostic') {
+        throw "Launcher started despite failed provisioning: $($result.Output)"
+    }
     foreach ($arguments in @(
         @('-BuildDirectory', (Join-Path $fixture 'missing build')),
         @('-ServerExe', (Join-Path $state 'missing executable'))
@@ -170,6 +191,7 @@ finally {
 }
 
 & (Join-Path $PSScriptRoot 'wsl_forwarding.ps1')
+& (Join-Path $PSScriptRoot 'server_setup.ps1')
 
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     Import-Module Microsoft.PowerShell.Security -ErrorAction Stop

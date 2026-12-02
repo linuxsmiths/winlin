@@ -31,6 +31,14 @@ try {
         $configuration.SslEndpoints[0] -ne "127.0.0.1:$httpsPort") {
         throw 'Control must use plain HTTP; only the HTTPS workload gets a certificate binding.'
     }
+    # A second setup must leave all resources owned by the first invocation untouched.
+    $reused = & (Join-Path $PSScriptRoot '../scripts/setup-server.ps1') `
+        -Port $port -HttpPort $httpPort -HttpsPort $httpsPort `
+        -StateDirectory (Join-Path $directory 'state')
+    if ($reused.Urls.Count -ne 0 -or $reused.SslEndpoints.Count -ne 0 -or
+        $reused.CreatedCertificate -or $reused.CertificateSha256 -ne $configuration.CertificateSha256) {
+        throw 'Repeated HTTP.sys setup changed existing resources.'
+    }
     Invoke-WinlinNative -File $PythonExe -Arguments @(
         (Join-Path $PSScriptRoot 'windows_https.py'),
         $ServerExe, "$port", "$httpPort", "$httpsPort", $configuration.CertificateSha256,

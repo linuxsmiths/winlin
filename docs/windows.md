@@ -74,8 +74,35 @@ HTTP.sys owns TLS termination, so certificates belong in the Windows certificate
 store and are bound to an IP/port. Unlike Linux, the server does not read PEM
 certificate or private-key files.
 
-From an **elevated** PowerShell terminal, configure a specific local test-network
-IPv4 address (use `127.0.0.1` for loopback only):
+The launcher now checks and provisions its prerequisites automatically. From an
+**elevated** PowerShell terminal on the first launch, specify the Windows VM and
+Linux benchmark client addresses:
+
+```powershell
+.\scripts\run-server.ps1 -BindAddress 172.16.0.15 -ClientIP 172.16.0.14
+```
+
+It installs missing HTTP.sys resources, creates a TCP firewall rule restricted to
+that client, removes Winlin-owned WSL NAT proxies on the selected address/ports,
+and runs the native server in the foreground. Stop the WSL Winlin server first
+with Ctrl+C; the launcher never terminates existing processes.
+Repeating the same command reuses
+matching resources and needs no elevation once everything is configured.
+Changes such as a new client address or returning from WSL forwarding require
+elevation again; the launcher reports this instead of silently elevating itself.
+
+Only proxies bearing the `setup-wsl-forwarding.ps1` firewall ownership marker are
+removed. Wildcard/unmarked proxies, mismatched URL permissions, and conflicting
+certificate bindings cause an error rather than being overwritten. Unrelated
+proxies and firewall rules are untouched; other allow rules may still grant
+additional access. Azure NSG rules are **not** changed: allow the same TCP ports
+from the client in your VNet, never from the public internet.
+
+`-ClientIP` is optional for existing manually managed firewall configurations.
+Without it, the launcher leaves firewall rules unchanged and warns on non-loopback
+addresses. Use `127.0.0.1` for loopback-only operation.
+
+For provisioning without starting the server, use:
 
 ```powershell
 $setup = .\scripts\setup-server.ps1 -BindAddress 10.0.0.4 `
@@ -92,9 +119,9 @@ run the server as that same account. Service-account provisioning is not automat
 
 The PFX import password is intentionally public and is supplied automatically.
 This fixture provides **no trustworthy server identity**; anyone can impersonate
-it. Do not install it as a trusted root or use it for sensitive traffic. One-time
-elevated HTTP.sys provisioning is still required, but no certificate generation,
-export, password entry, or client fingerprint copying is needed.
+it. Do not install it as a trusted root or use it for sensitive traffic. The first
+launch that needs HTTP.sys changes requires elevation, but no certificate
+generation, export, password entry, or client fingerprint copying is needed.
 
 Use `-CertificateThumbprint THUMBPRINT` to select an existing certificate with a
 private key in `LocalMachine\My`. This option takes the **40-digit SHA-1 store
@@ -102,16 +129,21 @@ identifier**, not the client's SHA-256 certificate pin. `CertificateSha256` in t
 script's output is the pin used by the Linux client. The client already recognizes
 the bundled fixture; custom certificates require this SHA-256 pin explicitly.
 
-Use `-StateDirectory PATH` for a fresh independent endpoint state. Existing
-bindings and URL reservations are not silently replaced.
-Existing state directories must already be private; setup does not rewrite a
-shared directory's permissions. On setup failure, resources created by that
+Use `-StateDirectory PATH` for a fresh independent endpoint state. Matching
+bindings and current-account URL reservations are reused; conflicting resources
+are not silently replaced. The setup result's `Urls`, `SslEndpoints` and
+`CreatedCertificate` describe only resources created in that invocation, so
+callers can safely clean up their own resources.
+State directories used during provisioning must already be private; setup does
+not rewrite a shared directory's permissions. On setup failure, resources created by that
 invocation are rolled back.
 
 The HTTPS workload binding disables HTTP/2, QUIC, TLS 1.0/1.1 and TLS 1.2 for that endpoint,
 without changing machine-wide Schannel policy. Setup does **not** create firewall
-rules. Allow the three selected TCP ports only from authorized benchmark clients using
-your host firewall and VNet configuration. Never expose the agent to the internet.
+rules when invoked directly; the launcher configures its client-scoped rule when
+`-ClientIP` is provided. Allow the three selected TCP ports only from authorized
+benchmark clients using your host firewall and VNet configuration. Never expose
+the agent to the internet.
 Plain HTTP data also requires HTTP/1.1; other request versions are rejected even
 if machine-wide HTTP.sys HTTP/2 support is enabled. Responses disable kernel caching.
 Control commands, telemetry and run IDs use unencrypted HTTP. Restrict access to
@@ -140,14 +172,16 @@ Start the server (the same user can do this without elevation after setup):
 
 ```powershell
 .\scripts\run-server.ps1 -BindAddress 10.0.0.4 `
-    -Port 38080 -HttpPort 38444 -HttpsPort 38445
+    -Port 38080 -HttpPort 38444 -HttpsPort 38445 -ClientIP 10.0.0.5
 ```
 
 The launcher defaults to the repository's `build\Release\winlin-server.exe`.
 Match `-BindAddress`, `-Port`, `-HttpPort` and `-HttpsPort`
 to the provisioned endpoints. Native options are `--bind`, `--port`,
-`--http-port` and `--https-port`. The launcher never builds, provisions certificates, elevates, or
-changes firewall/Schannel policies.
+`--http-port` and `--https-port`. The launcher checks setup before starting;
+it never builds, elevates itself, or changes machine-wide Schannel policy.
+For a custom certificate, pass the same `-CertificateThumbprint` used during
+manual setup rather than switching back to the public benchmark identity.
 
 Use `-BuildDirectory PATH`, `-Configuration Debug`, and `-StateDirectory PATH`
 for nondefault layouts; supplied relative paths use your current PowerShell

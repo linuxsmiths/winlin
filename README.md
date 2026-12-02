@@ -212,8 +212,12 @@ libraries, not OpenSSL, and the client remains Linux-only. See the
 [Windows server guide](docs/windows.md) for certificate bindings, URL ACLs,
 Linux-client registration, and optional privileged HTTPS tests.
 
-After provisioning, start the Windows server in the foreground with
-`.\scripts\run-server.ps1 -BindAddress 10.0.0.4 -Port 38080`. It defaults to
+Start the Windows server in the foreground with
+`.\scripts\run-server.ps1 -BindAddress 10.0.0.4 -ClientIP 10.0.0.5`.
+On first use, run elevated: the launcher provisions missing HTTP.sys resources,
+adds a client-scoped firewall rule, and removes only Winlin-owned WSL forwarding
+on its selected endpoints. Matching setup is reused on subsequent non-elevated
+launches as the same account. Azure NSG rules remain manual. It defaults to
 `build\Release\winlin-server.exe`; use
 `-BuildDirectory`, `-Configuration`, `-StateDirectory`, or `-ServerExe` to
 override discovery. Run with `-Help` for all supported options.

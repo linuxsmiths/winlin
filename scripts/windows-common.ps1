@@ -19,6 +19,11 @@ function Assert-WinlinAdministrator {
     }
 }
 
+# Use the account SID so URL reservations do not depend on localized account names.
+function Get-WinlinUserSid {
+    return [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+}
+
 # PowerShell does not turn native exit codes into exceptions, even with ErrorActionPreference=Stop.
 function Invoke-WinlinNative {
     param([Parameter(Mandatory)][string]$File, [string[]]$Arguments = @())
